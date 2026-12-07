@@ -17,7 +17,7 @@ The older it is, the coarser it gets — but **nothing is ever deleted**. The ra
 
 `ebbing` means "fading away": whether to compress, and how far, is the model's own decision under context pressure — not a scheduled job.
 
-> **Status**: feature-complete, all tests green, and compaction has run on a real machine. What is missing is a **reproducible verification record** — the maps, logs and before/after comparisons were not archived. Target host: DSH 0.2.1-rc.3 ~ 0.2.3-alpha.2 (compatibility ceiling 0.2.3-alpha.2; newer hosts are rejected at install time). Back up your profile first and try it in a fresh session.
+> **Status**: feature-complete, all tests green, and compaction has run on a real machine. What is missing is a **reproducible verification record** — the maps, logs and before/after comparisons were not archived. Target host: DSH 0.2.1-rc.3 ~ 0.2.3-alpha.4 (compatibility ceiling 0.2.3-alpha.4; newer hosts are rejected at install time). Back up your profile first and try it in a fresh session.
 > Per-version changes: [CHANGELOG](CHANGELOG.md).
 
 ---
@@ -28,8 +28,9 @@ The older it is, the coarser it gets — but **nothing is ever deleted**. The ra
 - **Key name = the layer to compress**: `l0` compresses raw text → L1 blocks; `l1` compresses L1 → L2; `l2` compresses L2 → L3; `l3` folds the whole L3 region into one block (the only key without `to`).
 - **`to` must be copied from the map**: `l0` takes a turn number (`T` + the real turn from the map); `l1`/`l2` take the 1-based block index within that region. A wrong value is rejected, and the rejection carries a refreshed map.
 - **Cascade**: when compressing a deeper layer, every shallower layer that can still be compressed must be given in the same batch, otherwise the whole batch is rejected (the prefix cache is invalidated only once).
-- **Zero ledger**: no database, no state files; layers are recomputed from the session surface every turn, and a block's identity is its first line `〔L1｜T16–T19｜ev 4121–4390〕title`.
+- **Zero ledger**: no database; layers are recomputed from the session surface every turn, and a block's identity is its first line `〔L1｜T16–T19｜ev 4121–4390〕title`. Growth-reminder baselines/thresholds are kept in a small per-session state file; delete it to start over.
 - **Reminds, never acts**: when usage hits the line, grows a lot, or a layer exceeds its quota, it wakes the model at the end of the turn with a fresh map. It never compresses by itself and never pushes you toward `/compact`.
+- **Zero trace in unsupported sessions**: under PTC, a `complete` persona, or a host without event-by-number readback, the two tools are hidden, the prompt section is empty, all hooks are no-ops, and no session node is written.
 
 The full design (layer model, cascade, protection boundaries, configuration, host contracts, limitations) is in [docs/SPEC.md](https://github.com/Light-EI/dsh-ebbing-context/blob/main/docs/SPEC.md) (currently in Chinese).
 

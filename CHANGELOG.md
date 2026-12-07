@@ -1,3 +1,31 @@
+# 0.2.25 — 适配 DSH 0.2.3-alpha.4 与不支持会话零痕迹
+
+## 兼容性
+
+- **兼容上限**：DSH `0.2.3-alpha.4`（`>=0.2.1-rc.3 <=0.2.3-alpha.4`）。本版同时覆盖 `0.2.3-alpha.1`、`alpha.2`、`alpha.3`、`alpha.4`；更新的版本会被兼容性闸门拒绝加载——先核对新版、更新插件上限再升级。
+- `alpha.4` 要求宿主 Node `^24.22.3 || >=26.13.1`；alpha.4 只做源码级核对，尚未真机验证。
+
+## 宿主适配
+
+- **会话日志接口**：`alpha.4` 的 `Session` 接口不再声明 `log`；读取统一走 `eventLogOf()`（`snapshotEvents()` 优先、`log` 兜底），不依赖实现私有的日志字段。
+- **alpha.3**：React 19、Web 插件隔离、Native/PTC 工具注册表、系统指令来源等只做源码级核对；插件消费的 `ctx.slots`、`ctx.tools`、`prompt.section`、会话投影与子代理 header 未变。
+
+## 零痕迹
+
+- **不支持会话不再留痕**：遇到 PTC、`complete` persona、缺少按事件号读回能力等场景时，`compress` / `context_map` 对模型不可见、Ebbing Context 系统提示段为空、`pre-step` / `turn-stopping` / `request-error` 与命令全部 no-op，不写任何会话节点。
+- **探测时机**：在 `agent/created` 用 `systemPrompt.assemble({ scope })` 读工具声明与该提示段，按 agent 缓存；支持 `when` 的宿主按每步工具解析隐藏，其余宿主用 agent 级 `restrict`。探测不带会话/步参数，避免触碰宿主的工作目录写路径。
+- **失败关闭**：`systemPrompt` 缺失时插件不加载（不再 fail-open）；`session_event_read` 是唯一取回硬条件，`session_event_search` 只是加分项。
+
+## 修复
+
+- **冷 cache 第一步**：插件热加载或首次启用时，`pre-step` 只补探并跑只读护栏，不在本步写提醒/标记/增长状态；下一步工具可见后再正常写。避免出现“没有工具却收到现在可以压的提醒”。
+- **`/compact` 说明**：工具描述与拒绝回执不再说“原文取不回”；宿主 `/compact` 会拍平分层，但原文事件仍在会话日志里，装了会话搜索可按事件号读回，因此不要拿它替代 `compress`。
+- **原因码**：工具注册表缺失与 executor 缺失分开报告，不再把前者误称为“没有执行器”。
+
+## 文档与测试
+
+- 测试 15 个文件 / 708 项。
+
 # 0.2.22 — 适配 DSH 0.2.3-alpha.1/alpha.2 与地图占比
 
 ## 兼容性

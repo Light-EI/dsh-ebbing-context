@@ -170,6 +170,12 @@ const noSourceCtx = { get: () => null }
 const noSource = readZones(noSourceCtx, { surface: { nodes: [5, 11, 12] }, log: [null, { type: 'user/message' }, { type: 'assistant/message' }] , deriveMessages: () => [], deriveEventMessage: () => null })
 check('两个来源都拿不到轮号：不报红（只降级）', noSource.outlineFault === null, String(noSource.outlineFault))
 check('两个来源都拿不到轮号：turnStarts 为 null（上层给"拿不到轮号"的文案）', noSource.turnStarts === null)
+const noSourceAnchor = resolveTurnAnchor(noSource, 'T1', 2)
+check('拿不到轮号的拒绝文案：说原文仍在日志，不说再也取不回',
+  noSourceAnchor.ok === false
+  && /原文事件仍在会话日志里/.test(noSourceAnchor.reason)
+  && !/再也取不回/.test(noSourceAnchor.reason),
+  String(noSourceAnchor.reason))
 
 const farCtx = {
   get: (name) => (name === 'sessionProjections'
@@ -220,7 +226,8 @@ const holeHeadSession = { surface: { nodes: [5, 6, 7] }, deriveMessages: () => m
 const holeHeadZones = readZones(ctx, holeHeadSession)
 check('数量对不上时头部一律当保护，不把 node 0 算进原文区', holeHeadZones.zones.l0.every((n) => n.seq !== 5), JSON.stringify(holeHeadZones.zones.l0.map((n) => n.seq)))
 
-// 精确映射：宿主公开了 `session.log` 与 `session.deriveEventMessage(event)`，
+// 精确映射：旧宿主公开 `session.log`；alpha.4 起改由 `eventLogOf(session)`
+// 取事件快照，`session.deriveEventMessage(event)` 仍是公开方法，
 // 于是"消息数少于节点数"不再等于"认不出块"。这一条是那个
 // 「空节点 + 已经有块 → 此后一次都压不了、而且只增不减」永久死锁的根治回归。
 const exactLog = []
@@ -249,6 +256,23 @@ check('有精确映射时不再报歧义（空节点不再让会话永久压不�
 check('有精确映射时块照旧认得出（落在 L1 区）', exactZones.zones.l1.length === 1 && exactZones.zones.l1[0].seq === 9000, JSON.stringify(exactZones.zones.l1.map((b) => b.seq)))
 check('空节点既不进原文区、也不丢尾节点', exactZones.zones.l0.every((n) => n.seq !== 77) && exactZones.zones.l0.some((n) => n.seq === 60), JSON.stringify(exactZones.zones.l0.map((n) => n.seq)))
 check('按节点取消息能拿到那一条自己的消息', (exactZones.messageFor(50) || {}).content !== undefined && exactZones.messageFor(77) === null)
+
+// alpha.4：Session.log 不再是公开字段，事件只能从 snapshotEvents() 取。
+// 这个夹具故意没有 log；旧实现会退回“整表当原文”，把块认错。
+{
+  const noLogSession = {
+    surface: { nodes: exactSession.surface.nodes },
+    snapshotEvents: () => exactLog,
+    deriveEventMessage: exactSession.deriveEventMessage,
+    deriveMessages: exactSession.deriveMessages,
+  }
+  const noLogZones = readZones(ctx, noLogSession)
+  check('只有 snapshotEvents 没有 log 时仍能精确认出块', noLogZones.ambiguous === false
+    && noLogZones.zones.l1.length === 1 && noLogZones.zones.l1[0].seq === 9000,
+  JSON.stringify(noLogZones.zones.l1.map((b) => b.seq)))
+  check('只有 snapshotEvents 时仍能按节点取到消息', (noLogZones.messageFor(50) || {}).content !== undefined
+    && noLogZones.messageFor(77) === null)
+}
 
 // 某些装配里根本没有 turnOutline 投影（它是可选依赖）。这时不许整个插件变哑：
 // 宿主每开一轮都 append("turn/start", { turn })，事件号就是下标，自己扫一遍即可。
@@ -624,6 +648,13 @@ check('L3 里有一块轮号未知，但 l3 仍然可压（按块收，不看轮
   check('openCompaction：只有 start 没有 end → 认为开着', stuck && stuck.compactionId === 'c1' && stuck.seq === 1)
   check('openCompaction：被 session/end-seed 认领成孤儿 → 不算开着', openCompaction(mk(['compaction/start', 'session/end-seed'])) === null)
   check('openCompaction：没有日志 → null', openCompaction({}) === null && openCompaction(null) === null)
+  const snap = (types) => {
+    const events = types.map((t, i) => ({ seq: i, type: t, data: { compactionId: 'c1' } }))
+    return { snapshotEvents: () => events }
+  }
+  const stuckBySnapshot = openCompaction(snap(['turn/start', 'compaction/start', 'compaction/summary']))
+  check('openCompaction：只有 snapshotEvents 没有 log 也能认出未闭合事务', stuckBySnapshot && stuckBySnapshot.compactionId === 'c1' && stuckBySnapshot.seq === 1,
+    JSON.stringify(stuckBySnapshot))
 }
 
 // 第二十组：含空节点的原文区，成本要按"空节点 = 0"算，不能整段算成量不出来。

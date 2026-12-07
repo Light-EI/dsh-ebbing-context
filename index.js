@@ -10,18 +10,23 @@ import { DEFAULTS, NAME, validateConfig, migrateConfig } from './lib/config.js'
 import { renderMap } from './lib/map.js'
 import { estimateTokens } from './lib/tokens.js'
 import { issue, forget } from './lib/license.js'
-import { openCompaction, readZones, zoneOrderFault, worthCompressing, keepTurnsState } from './lib/blocks.js'
+import { openCompaction, readZones, zoneOrderFault, worthCompressing, keepTurnsState, eventLogOf } from './lib/blocks.js'
 import { runCompress } from './lib/compress.js'
 import { userMessage } from './lib/messages.js'
 import { rememberFold, forgetFold, foldCallRecordEx, callNodeOf, FOLD_KIND } from './lib/callfold.js'
 import { makeLogger, logStatus } from './lib/log.js'
+import { createModeGate, hostMissing, modeReasonText } from './lib/mode.js'
 import { lastStateFailure, lastStateFallback, readGrowth, writeGrowth } from './lib/state.js'
 
 export const name = NAME
 // 宿主会按这份表决定"服务没就绪就不加载插件"。`sessionProjections` 只是性能退路
 // （读轮次大纲的投影），缺了还能从会话日志里算，所以不进 inject，改用 ctx.get() 软取——
 // 否则一个可选投影出问题就会让整个插件起不来（可选依赖）。
-export const inject = ['tools', 'sessions', 'tokenMeter', 'agents']
+//
+// `systemPrompt` 是零痕迹探测的唯一公开投影：缺了就不能判断该会话可不可用，
+// 继续注册工具/提示只会 fail-open。把它放进 inject，让宿主在接口不全时直接
+// 停在 PENDING，而不是让插件 active 后猜。
+export const inject = ['tools', 'sessions', 'tokenMeter', 'agents', 'systemPrompt']
 
 // 配置校验：宿主只在拿到 Config 时才会校验 bundle patch 里的 config。
 // 没有它，把 budget 写成字符串之类只会静默走默认值，用户以为设了其实没设。
@@ -181,6 +186,14 @@ export function apply(ctx, rawConfig = {}) {
   // **不会重新 apply**，所以启动时的快照会在改完参数后一直生效。这里改成每次读都解引用。
   const config = makeLiveConfig(rawConfig)
   const log = makeLogger('ebbing-context')
+  // 模型零痕迹闸门：不支持会话的判定、缓存、when/restrict 分支都在 lib/mode.js。
+  // 必须在 rebuild() 之前创建，工具注册才能拿到 when；prompt section 也读它。
+  const modeGate = createModeGate({ ctx, config, log })
+  // Host 组合的空转观测：agentLoop/llm 不在 inject 里（否则缺了连诊断命令都
+  // 注册不了），但缺了 EC 永远等不到会话。只记一条日志 + /context-status 可见，
+  // 不改闸门、不阻断加载。
+  const hostGap = hostMissing(ctx)
+  if (hostGap.length) log('host-incomplete', { missing: hostGap })
   // 静默夹取也要留痕：keepTurns 被夹过（0 → 1、999 → 50）时记一次日志，
   // 用户改完面板能在日志里看到实际生效的值（维护手册 §配置的承诺）。
   const keepTurnsLogged = { done: false }
@@ -212,6 +225,7 @@ export function apply(ctx, rawConfig = {}) {
     // 会一直留一条 agentId → 步戳（回归修复）。
     stepStamps.delete(id)
     currentSteps.delete(id)
+    modeGate.forget(id)
     // beginUsageStep 在 session.id 与 agentId 不同时还会记第二个键（readUsage 手上只有 session）：
     // 那个键也要跟着回收，否则每注销一个代理就残留一个短字符串（回归修复）。
     const goneSession = ctx.sessions.get(id)
@@ -225,15 +239,24 @@ export function apply(ctx, rawConfig = {}) {
   const rebuilders = []
   const rebuild = () => {
     for (const dispose of rebuilders.splice(0)) { try { dispose() } catch (e) { /* 单个失败不影响其他的重建 */ } }
-    rebuilders.push(ctx.effect(() => ctx.tools.register(contextMapTool(ctx, config, reminded))))
-    rebuilders.push(ctx.effect(() => ctx.tools.register(compressTool(ctx, config, log, foldQueues, reminded))))
+    modeGate.refreshPrompt()
+    const toolOptions = modeGate.toolOptions()
+    rebuilders.push(ctx.effect(() => ctx.tools.register(contextMapTool(ctx, config, reminded, modeGate), toolOptions)))
+    rebuilders.push(ctx.effect(() => ctx.tools.register(compressTool(ctx, config, log, foldQueues, reminded, modeGate), toolOptions)))
     const prompt = ctx.get('systemPrompt')
     if (prompt) rebuilders.push(ctx.effect(() => prompt.section({
       name: 'ebbing-context',
       order: 500,
-      text: (context) => ebbingPrompt(config, promptAudience(ctx, context)),
+      text: (context) => modeGate.promptText(context, () => ebbingPrompt(config, promptAudience(ctx, context))),
     })))
+    // 幂等：systemPrompt 晚到导致 apply 时 start 退出、之后 rebuild 把它翻成
+    // available 时，这里补注册 agent/created 监听；已 start 时不做任何事。
+    modeGate.start()
   }
+  // 插件卸载/重载时把 alpha.4 的 scoped restriction 一起撤掉；否则 agent 还在，
+  // 工具名却被永久 deny，重装后也恢复不了。注册必须在 rebuild 之前：Cordis 反向
+  // dispose，这样 stop 最后执行，先撤工具/提示段、再撤 restriction，不会先露工具。
+  ctx.effect(() => () => modeGate.stop())
   rebuild()
   ctx.on('loader/volatile-update', () => {
     // 宿主这个事件本来就按 fiber 过滤、只送达本插件的监听器（cordis-plugin-loader 的
@@ -242,6 +265,7 @@ export function apply(ctx, rawConfig = {}) {
     // 曾按载荷里的名字/键名过滤，结果把 segment/title/budget 这些真实改动全挡在门外：
     // 注册出去的提示词与工具描述会停在旧数字上，和运行时行为不一致。
     rebuild()
+    modeGate.invalidate()
   })
 
   // /context-status：只读，给人看。插件出问题时先看它，而不是去翻日志文件。
@@ -252,6 +276,21 @@ export function apply(ctx, rawConfig = {}) {
         name: 'context-status',
         description: '看当前上下文的分层占用、块列表与可压位置（只读，不改任何东西；折叠失败或跳过的原因会附在末尾）。',
         handler: (invocation) => {
+          const liveHostGap = hostMissing(ctx)
+          const hostLine = liveHostGap.length
+            ? `Host 组合不完整：缺 ${liveHostGap.join('、')}；插件已加载，但不会有会话可服务。\n\n`
+            : ''
+          const blocked = modeGate.blocked(invocation.agent)
+          if (blocked) {
+            const why = blocked === 'session-query-missing'
+              ? (missingSessionQuery(ctx, config, invocation.agent) || '缺少会话读回工具。')
+              : modeReasonText(blocked)
+            const sep = why.endsWith('。') ? '' : '。'
+            return {
+              kind: 'success',
+              text: `${hostLine}当前会话不参与 Ebbing Context：${why}${sep}不会写任何压缩记录，也不会提醒；这是设计上的 no-op。`,
+            }
+          }
           try {
             const mapSession = ctx.sessions.get(invocation.agent.id)
         const mapUsage = mapSession ? readUsage(ctx, mapSession, config) : null
@@ -288,7 +327,7 @@ export function apply(ctx, rawConfig = {}) {
             return '运行日志：状态读不出（' + String((error && error.message) || error) + '）'
           }
         })()
-        const text = surfaceLine + '\n' + logLine + '\n\n' + rendered.text
+        const text = hostLine + surfaceLine + '\n' + logLine + '\n\n' + rendered.text
         // 标记被跳过不是故障（§3.4 的两道护栏）：只在人手看的状态里提一句，
         // 免得排查"地图轮号和上下文里的标记对不上"时无从下手。
         const notes = rendered.zones && rendered.zones.markerNotes
@@ -320,6 +359,25 @@ export function apply(ctx, rawConfig = {}) {
   // 不做任何机械措施——不自动压、不重试、不催 /compact。
   // 顺序要紧：先判定、收尾再投递（见 flushNotice），投递只在 turn-stopping 做。
   ctx.on('agent/pre-step', async (payload, next) => {
+    // 不支持会话：模型侧已经看不到工具/提示词，这一步也绝不写任何节点。
+    // 冷 cache（热加载/旧 agent）先按“不支持”放过去，异步补探，下一步再按真实结果走。
+    const preAgent = payload && payload.agent
+    const quiet = preAgent
+      ? isSubagent(ctx, preAgent) && !(config.notice && config.notice.notifySubagents)
+      : false
+    const cold = !!preAgent && !modeGate.works(preAgent)
+    if (cold) {
+      // 冷 cache（热加载/旧 agent）：本步 tools.resolve/assemble 已经按 when=false
+      // 收住工具与提示段，不能拿探测后的事后结论去写本步节点。这里只补探热 cache；
+      // 标记/提醒/状态留到下一步（届时 tools 已可见）。
+      // 探测只看 scope，不把步 signal 传给 assemble；allow 判定不受某一步取消影响。
+      if (modeGate.needsProbe(preAgent)) {
+        try { await modeGate.ensure(preAgent) } catch {}
+      }
+      if (!modeGate.works(preAgent)) return next()
+    }
+    // 探测 await 期间本轮可能已被取消；不要在已取消的轮里补写标记/提醒。
+    if (payload && payload.signal && payload.signal.aborted) return next()
     if (!keepTurnsLogged.done) {
       keepTurnsLogged.done = true
       const rawKeep = rawConfig ? unwrapVolatile(rawConfig).keepTurns : undefined
@@ -340,7 +398,6 @@ export function apply(ctx, rawConfig = {}) {
     // 不过 `notice.notifySubagents` 默认 true——子代理也会碰到已压缩的表层，没有轮次标记
     // 就看不出块盖住了哪几轮，所以默认连子代理一起写；只有用户把它关掉时才静默。
     // 子代理判据见 isSubagent()：0.2.2-rc.2 起看持久化会话头，老宿主退回 `agents.roots()`。
-    const quiet = isSubagent(ctx, payload.agent) && !(config.notice && config.notice.notifySubagents)
     // 只读检查（用户定下的规矩）：日志里停着没闭合的压缩事务时，**这一轮什么节点都不写**。
     // 为什么不等 compress 自己拒：宿主在写 turn/start 之后、我们第一次拿到控制权时，
     // 只要再 append 一个节点（轮次标记、提醒都不行），这条日志就更难修；
@@ -378,6 +435,9 @@ export function apply(ctx, rawConfig = {}) {
     }
     const broken = quiet ? null : fatalOutline(ctx, payload, stepZones, log)
     if (broken) throw new Error(broken)
+    // 冷转热的这一步：只读护栏（孤儿压缩事务/大纲损坏）已经跑过；本步仍不写
+    // 标记/提醒/状态，下一步 warm 再走写段。不能把护栏也一起跳过。
+    if (cold) return next()
     try {
       // 先收上一次 compress 的调用记录：这一步仍在同一个 turn 内，且在下一次请求之前，
       // 所以那份参数副本不会再被发出去一次。
@@ -423,6 +483,15 @@ export function apply(ctx, rawConfig = {}) {
   // 同理要自己兜异常：抛出去会拦掉宿主的收尾流程。
   ctx.on('agent/turn-stopping', async (payload) => {
     try {
+      // 不支持会话不写标记、不发提醒、不折叠、不清状态；整个收尾直接跳过。
+      const stopAgent = payload && payload.agent
+      if (stopAgent && !modeGate.works(stopAgent)) {
+        if (modeGate.needsProbe(stopAgent)) {
+          try { await modeGate.ensure(stopAgent) } catch {}
+        }
+        if (!modeGate.works(stopAgent)) return
+      }
+      if (payload && payload.signal && payload.signal.aborted) return
       if (isSubagent(ctx, payload.agent) && !(config.notice && config.notice.notifySubagents)) {
         // 静默子代理也要清超窗计数：它同样会走 request-error 记一笔，而收尾被这里早退，
         // 攒两次就变成"连着两轮超窗"、误停它的自动续作（回归修复）。
@@ -469,6 +538,15 @@ export function apply(ctx, rawConfig = {}) {
     // 这个 waterfall 不兜异常（宿主的 emit 兜、waterfall 不兜）：任何一步抛错都会让
     // 这一轮以 error 收场，而且用户看不到超限那句提示。所以整段包起来。
     try {
+      // 不支持会话不写超窗提示、不 disarm goal；连计数都不碰。
+      const errorAgent = payload && payload.agent
+      if (errorAgent && !modeGate.works(errorAgent)) {
+        if (modeGate.needsProbe(errorAgent)) {
+          try { await modeGate.ensure(errorAgent) } catch {}
+        }
+        if (!modeGate.works(errorAgent)) return next()
+      }
+      if (payload && payload.signal && payload.signal.aborted) return next()
       const code = payload.failure && payload.failure.code
       if (code === CONTEXT_WINDOW_EXCEEDED) {
         const id = payload.agent.id
@@ -670,7 +748,8 @@ function fatalOutline(ctx, payload, zones, log) {
     const id = payload && payload.agent && payload.agent.id
     const session = id ? ctx.sessions.get(id) : null
     if (!session) return null
-    if (!Array.isArray(session.log) || session.log.length === 0) return null
+    const events = eventLogOf(session)
+    if (!Array.isArray(events) || events.length === 0) return null
     const live = zones || readZones(ctx, session, payload && payload.agent)
     if (!live) return null
     // 表层顺序自检（防护性检查）：批次中途失败可能留下层级倒挂的表。
@@ -687,8 +766,8 @@ function fatalOutline(ctx, payload, zones, log) {
     // 'current' 不再是一种故障（回归修复）：宿主每轮第 1 步都还没把
     // 用户消息写进表层，于是"当前轮 0 节点"在每一轮都成立。把它当损坏 = 每条消息
     // 都被拦下来、而宿主已经把消息从 inbox 取走、不会还回来。这里只处理真损坏。
-    if (live.outlineFault !== 'gap' && live.outlineFault !== 'order') return null
-    const why = live.outlineFault === 'gap' ? '缺轮' : '乱序'
+    if (live.outlineFault !== 'order') return null
+    const why = '乱序'
     const detail = live.outlineFaultDetail ? `（${live.outlineFaultDetail}）` : ''
     return (
       `Ebbing Context 已停用这次对话：轮次大纲损坏（${why}）${detail}。` +
@@ -740,7 +819,7 @@ function remindIfNeeded(ctx, config, state, bySignal, byAgent, payload, log, ste
   // 闸门必须放在上面两行**之后**：整个"停用 → 启用"期间占用掉到线下时，指示灯也得复位，
   // 否则重新启用后再次越线会被当成"还亮着"，那一次到线提醒永久丢掉（回归修复）。
   // 早退时顺手把这一步之前登记的提醒作废：工具都停着，叫醒它只会吃一次拒绝。
-  if (missingSessionQuery(ctx, config)) {
+  if (missingSessionQuery(ctx, config, payload.agent)) {
     if (!st.loggedSearchBlock && typeof log === 'function') {
       st.loggedSearchBlock = true
       log('remind-skip-no-session-search', { agent: id })
@@ -1199,7 +1278,7 @@ function lastMarkerTurn(ctx, agentId) {
   try {
     const session = ctx.sessions.get(agentId)
     const nodes = session && session.surface && Array.isArray(session.surface.nodes) ? session.surface.nodes : null
-    const log = session && session.log
+    const log = eventLogOf(session)
     if (!nodes || !nodes.length || !Array.isArray(log)) return null
     if (typeof session.deriveEventMessage !== 'function') return null
     const from = Math.max(0, nodes.length - 40)
@@ -1623,7 +1702,7 @@ function appendOwn(ctx, agentId, text, kind, log) {
   }
 }
 
-function contextMapTool(ctx, config, reminded) {
+function contextMapTool(ctx, config, reminded, modeGate) {
   return {
     name: 'context_map',
     description:
@@ -1635,9 +1714,16 @@ function contextMapTool(ctx, config, reminded) {
     parameters: { type: 'object', properties: {} },
     output: textOutput(),
     execute: async (_args, exec) => {
-      const blocked = missingSessionQuery(ctx, config)
-      if (blocked) return { text: blocked }
       const agent = requireAgent(ctx, exec)
+      const denied = modeGate.blocked(agent)
+      if (denied) {
+        if (denied === 'session-query-missing') {
+          throw new Error(missingSessionQuery(ctx, config, agent) || '当前会话缺少会话读回工具，Ebbing Context 不参与。')
+        }
+        throw new Error(`Ebbing Context 在当前会话不参与（${modeReasonText(denied)}）。`)
+      }
+      const blocked = missingSessionQuery(ctx, config, agent)
+      if (blocked) return { text: blocked }
       try {
       // 先画地图、画成功了才发证：渲染抛错时不能让模型以为"已经看过地图"，
       // 否则它会凭记忆给序号，而许可证照样放行——这道保护就废了。
@@ -1656,7 +1742,7 @@ function contextMapTool(ctx, config, reminded) {
   }
 }
 
-function compressTool(ctx, config, log, foldQueues, reminded) {
+function compressTool(ctx, config, log, foldQueues, reminded, modeGate) {
   const titleLimit = (config.title && config.title.maxTokens) || 50
   const seg = config.segment || {}
   return {
@@ -1674,7 +1760,7 @@ function compressTool(ctx, config, log, foldQueues, reminded) {
       '调用时要单独发：同一条消息里只发 compress，不要跟别的工具并行发（后台任务继续跑不算并行）。' +
       `正文单块上限按产物层算（token，不是字数）：压 l0 得到的 L1 块 ${seg.l1}、压 l1 得到的 L2 块 ${seg.l2}、压 l2/l3 得到的 L3 块 ${seg.l3}。` +
       '压完必须比被压掉的内容小；不达标整批不写，并会告诉你两侧的实际值。' +
-      '被拒绝不等于坏了：照返回值改一处再试，或改压别的层。宿主自带的 /compact 会把分层拍平、原文再也取不回，不要用它代替 compress。',
+      '被拒绝不等于坏了：照返回值改一处再试，或改压别的层。宿主自带的 /compact 会把分层拍平（表层只剩它写的摘要，我们的块不再出现）；原文事件仍在会话日志里，装了会话搜索可按事件号读回来。它不保留分层，不要用它代替 compress。',
     parameters: {
       type: 'object',
       properties: {
@@ -1689,13 +1775,21 @@ function compressTool(ctx, config, log, foldQueues, reminded) {
     },
     output: textOutput(),
     execute: async (args, exec) => {
-      // 整段包在 try 里：`requireAgent` 之类抛错会被宿主工具层转成英文堆栈，
-      // 模型看到的就不是中文原因了。
+      // 模式拒绝必须在外层 try 之外：否则会被下面的 catch 转成“压缩时出错了”的
+      // 成功结果文本；PTC 端只对 isError throw，程序就 catch 不到。
+      const agent = requireAgent(ctx, exec)
+      const denied = modeGate.blocked(agent)
+      if (denied) {
+        if (denied === 'session-query-missing') {
+          throw new Error(missingSessionQuery(ctx, config, agent) || '当前会话缺少会话读回工具，Ebbing Context 不参与。')
+        }
+        throw new Error(`Ebbing Context 在当前会话不参与（${modeReasonText(denied)}）。`)
+      }
+      const blocked = missingSessionQuery(ctx, config, agent)
+      if (blocked) return { text: blocked }
+      // 其余异常仍包在 try 里：压缩内部抛错要转成中文原因，不甩 JS 堆栈。
       let sessionAtCall = null
       try {
-        const blocked = missingSessionQuery(ctx, config)
-        if (blocked) return { text: blocked }
-        const agent = requireAgent(ctx, exec)
         const current = currentSteps.get(agent.id)
         const subagent = isSubagent(ctx, agent)
         const noticeOn = !!(config.notice && config.notice.enabled) && !(subagent && config.notice && config.notice.notifySubagents === false)
@@ -1927,15 +2021,29 @@ function textOutput() {
   }
 }
 
-// 没有「会话搜索」就不让压：否则压掉的原文永久取不回，而模型不知道自己已经瞎了。
-function missingSessionQuery(ctx, config) {
+// alpha.3 的 tools.get 在所选 root 缺失时会抛 ToolRegistryUnavailableError（alpha.1 返回
+// undefined）。这里仍按“工具不存在”处理，保持会话搜索闸门的 fail-soft：默认 bundle/base 恒挂
+// native root，只有自定义去 root 的部署才会走到这条。
+function hasTool(ctx, name, scope) {
+  if (!ctx.tools || typeof ctx.tools.get !== 'function') return false
+  try {
+    return !!(scope === undefined ? ctx.tools.get(name) : ctx.tools.get(name, scope))
+  } catch {
+    return false
+  }
+}
+
+// 没有「按事件号读回」就不让压：否则压掉的原文永久取不回，而模型不知道自己已经瞎了。
+// 只要求 session_event_read；session_event_search 是全文检索加分项，宿主搜索插件
+// 的 openAt:never 下 read 仍可用，不能把“没开全文索引”当成“读不回原文”。
+// 必须用 agent scoped 视图：全局 read 在、但本 agent 被 restrict 时，不能靠全局
+// 视图误报可用（与 mode.js 的 assembly 判据同源）。
+function missingSessionQuery(ctx, config, agent) {
   if (!config.requireSessionQuery) return null
-  const hasRead = !!(ctx.tools && ctx.tools.get && ctx.tools.get('session_event_read'))
-  const hasSearch = !!(ctx.tools && ctx.tools.get && ctx.tools.get('session_event_search'))
-  if (hasRead && hasSearch) return null
+  if (hasTool(ctx, 'session_event_read', agent)) return null
   return (
-    '「会话搜索」插件没开：请在 DSH 里启用实验性插件「会话搜索」（session search）后重启会话。' +
-    '没有它，压缩掉的原文取不回来，所以这两个工具先停用。'
+    '「会话读回」不可用（会话搜索插件未启用或工具注册表异常）：请在 DSH 里启用实验性插件「会话搜索」（session search）后重启会话。' +
+    '没有 session_event_read，压缩掉的原文取不回来，所以本会话不参与 Ebbing Context。'
   )
 }
 function errText(error) {

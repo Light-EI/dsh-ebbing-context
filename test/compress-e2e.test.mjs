@@ -1174,21 +1174,41 @@ async function case28() {
 
 // 用例 29：index.js 的 compress 工具 wrapper 必须按运行时 keepTurns 传参（用户硬要求）。
 // 直接调 runCompress 的用例绕过了 wrapper；这里走 apply() 注册出来的真实工具。
-function toolCtx(session, used) {
+async function toolCtx(session, used) {
   const ctx = fakeCtx(session)
   const registered = []
+  const handlers = new Map()
+  const prompt = {
+    async assemble() {
+      return {
+        tools: [
+          { name: 'compress' },
+          { name: 'context_map' },
+          { name: 'session_event_read' },
+        ],
+        sections: [{ name: 'ebbing-context' }],
+      }
+    },
+    section() { return () => {} },
+  }
   ctx.tools = {
     register: (tool) => (registered.push(tool), () => {}),
     get: (name) => (name === 'session_event_read' || name === 'session_event_search' ? {} : undefined),
   }
-  ctx.on = () => () => {}
+  ctx.on = (event, handler) => { handlers.set(event, handler); return () => {} }
   ctx.effect = (fn) => { const d = fn(); return typeof d === 'function' ? d : () => {} }
-  ctx.agents = { requireInitiator: () => ({ id: 'e2e-tool-29' }) }
+  ctx.get = (name) => (name === 'systemPrompt' ? prompt
+    : name === 'commands' ? undefined
+      : name === 'agentLoop' || name === 'llm' ? {}
+        : undefined)
+  ctx.agents = { requireInitiator: () => ({ id: 'e2e-tool-29' }), list: () => [{ id: 'e2e-tool-29', session }] }
   const realMeasure = ctx.tokenMeter.measure.bind(ctx.tokenMeter)
   ctx.tokenMeter.measure = (s) => ({ ...realMeasure(s), totalTokens: used })
   session.requestContext = () => ({ contextWindow: 200000 })
   session.requestHeader = () => ({ config: { maxTokens: 0 } })
   apply(ctx, { ...DEFAULTS, keepTurns: 2, triggerPct: 0.75, requireSessionQuery: false, foldCallRecord: false })
+  const created = handlers.get('agent/created')
+  if (typeof created === 'function') await created({ agent: { id: 'e2e-tool-29' } })
   return registered
 }
 
@@ -1197,7 +1217,7 @@ async function case29() {
   const exec = { agent, callId: 'call-29' }
 
   const above = rawTwoTurns(400)
-  const toolsAbove = toolCtx(above, 160000) // 80% > 75%，运行时应降 0
+  const toolsAbove = await toolCtx(above, 160000) // 80% > 75%，运行时应降 0
   const mapAbove = toolsAbove.find((t) => t.name === 'context_map')
   const compressAbove = toolsAbove.find((t) => t.name === 'compress')
   const mapOut = await mapAbove.execute({}, exec)
@@ -1212,7 +1232,7 @@ async function case29() {
   check('29c · 压缩真的落盘（四条事件）', above.appends.length === 4 && above.appends.map((a) => a.type).join(',') === 'compaction/start,compaction/summary,user/message,compaction/end', show(above.appends.map((a) => a.type)))
 
   const below = rawTwoTurns(400)
-  const toolsBelow = toolCtx(below, 140000) // 70% < 75%，仍保护最近两轮
+  const toolsBelow = await toolCtx(below, 140000) // 70% < 75%，仍保护最近两轮
   const mapBelow = toolsBelow.find((t) => t.name === 'context_map')
   const compressBelow = toolsBelow.find((t) => t.name === 'compress')
   await mapBelow.execute({}, exec)

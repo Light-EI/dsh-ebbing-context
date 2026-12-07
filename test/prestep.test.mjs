@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { apply, describeResults, foldPending, receiptLines, resetGrowthBaseline, sceneContinues, sceneOfFlags, RECEIPT_CONTINUE_LINE, RECEIPT_STOP_LINE, RECEIPT_WAKE_TOP_LINE, REMINDER_HEADER } from '../index.js'
+import { apply, inject, describeResults, foldPending, receiptLines, resetGrowthBaseline, sceneContinues, sceneOfFlags, RECEIPT_CONTINUE_LINE, RECEIPT_STOP_LINE, RECEIPT_WAKE_TOP_LINE, REMINDER_HEADER } from '../index.js'
 import { readGrowth } from '../lib/state.js'
 import { DEFAULTS } from '../lib/config.js'
 import { FOLD_NOTE_HEAD, FOLD_NOTE_MARK } from '../lib/callfold.js'
@@ -59,10 +59,28 @@ const onlyKind = (session, kind) =>
   session.appends.filter((a) => a.data && a.data.source && a.data.source.kind === kind)
 
 // 假 ctx：只实现插件真正用到的接口，够跑起来就行。
-function fakeCtx(session) {
+function fakeCtx(session, options = {}) {
   const tools = []
   const commands = []
   const handlers = new Map()
+  const warmOnStep = options.warm !== false
+  const warmCreated = async (agent) => {
+    const created = handlers.get('agent/created')
+    if (typeof created === 'function' && agent) await created({ agent })
+  }
+  const prompt = {
+    async assemble() {
+      return {
+        tools: [
+          { name: 'compress' },
+          { name: 'context_map' },
+          { name: 'session_event_read' },
+        ],
+        sections: [{ name: 'ebbing-context' }],
+      }
+    },
+    section() { return () => {} },
+  }
   return {
     tools,
     commands,
@@ -75,14 +93,36 @@ function fakeCtx(session) {
     },
     get(name) {
       if (name === 'commands') return { register: (cmd) => (commands.push(cmd), () => {}) }
+      if (name === 'systemPrompt') return prompt
+      if (name === 'agentLoop' || name === 'llm') return {}
       return undefined
     },
     on(event, handler) {
-      handlers.set(event, handler)
+      if (warmOnStep && event === 'agent/pre-step') {
+        handlers.set(event, async (payload, next) => {
+          await warmCreated(payload && payload.agent)
+          return handler(payload, next)
+        })
+      } else if (warmOnStep && event === 'agent/turn-stopping') {
+        handlers.set(event, async (payload) => {
+          await warmCreated(payload && payload.agent)
+          return handler(payload)
+        })
+      } else if (warmOnStep && event === 'agent/request-error') {
+        handlers.set(event, async (payload, next) => {
+          await warmCreated(payload && payload.agent)
+          return handler(payload, next)
+        })
+      } else {
+        handlers.set(event, handler)
+      }
       return () => {}
     },
     sessions: { get: () => session },
-    agents: { requireInitiator: () => ({ id: 'a1' }) },
+    agents: {
+      requireInitiator: () => ({ id: 'a1' }),
+      list: () => [{ id: 'a1', session }],
+    },
     sessionProjections: { stateOf: () => null },
     registerTools: null,
     toolRegister: (tool) => {
@@ -98,11 +138,41 @@ await check('/context-status 第一行报告表层读到什么（正向信号）
   ctx.session = session
   ctx.tools = { register: () => () => {} }
   apply(ctx, { ...DEFAULTS })
+  await ctx.handlers.get('agent/created')({ agent: { id: 'a1' } })
   const cmd = ctx.commands[0]
   const res = cmd.handler({ agent: { id: 'a1' } })
   assert.equal(res.kind, 'success')
   assert.match(res.text.split('\n')[0], /^表层读取：正常（2 个节点 \/ 2 条消息）$/)
   assert.ok(res.text.includes('L1'), '地图正文仍要跟着出现')
+})
+
+await check('/context-status 顶部报告 Host 组合不完整（agent-loop/llm 缺失）', async () => {
+  const session = blockSession(2, 100)
+  const ctx = fakeCtx(session)
+  ctx.session = session
+  ctx.tools = { register: () => () => {} }
+  const inner = ctx.get
+  ctx.get = (name) => (name === 'agentLoop' || name === 'llm' ? undefined : inner(name))
+  apply(ctx, { ...DEFAULTS })
+  await warmAgent(ctx)
+  const res = ctx.commands[0].handler({ agent: { id: 'a1' } })
+  assert.match(res.text.split('\n')[0], /Host 组合不完整/)
+  assert.match(res.text, /agentLoop、llm/)
+})
+
+await check('冷 cache 补探期间取消：不得给已取消的轮补写轮次标记', async () => {
+  const session = blockSession(2, 100)
+  const ctx = fakeCtx(session, { warm: false })
+  ctx.session = session
+  ctx.tools = { register: () => () => {} }
+  apply(ctx, { ...DEFAULTS })
+  const agent = { id: 'a1' }
+  const aborter = new AbortController()
+  aborter.abort()
+  let nextCalled = 0
+  await ctx.handlers.get('agent/pre-step')({ agent, turn: 1, step: 1, signal: aborter.signal }, () => { nextCalled += 1 })
+  assert.equal(nextCalled, 1, '取消后仍要放行，不阻断宿主')
+  assert.equal(onlyKind(session, MARKER_KIND).length, 0, '取消后不得写轮次标记')
 })
 
 await check('apply() 能挂上：两个工具 + 一条命令', async () => {
@@ -111,10 +181,14 @@ await check('apply() 能挂上：两个工具 + 一条命令', async () => {
   // tools 是服务对象而不是数组：换成只记录注册的注册器
   ctx.tools = { register: (tool) => (registered.push(tool), () => {}) }
   apply(ctx, {})
+  assert.deepEqual(inject, ['tools', 'sessions', 'tokenMeter', 'agents', 'systemPrompt'], 'systemPrompt 必须是硬注入，缺了不能 fail-open')
   assert.deepEqual(registered.map((t) => t.name).sort(), ['compress', 'context_map'])
   const mapDesc = registered.find((t) => t.name === 'context_map').description
   assert.match(mapDesc, /所有 compress 成功回执都只有一行占用/, 'context_map 描述要跟所有成功回执新行为')
   assert.doesNotMatch(mapDesc, /除轮末叫醒压缩轮以外的成功回执/, '旧描述不能残留')
+  const compressDesc = registered.find((t) => t.name === 'compress').description
+  assert.match(compressDesc, /原文事件仍在会话日志里/, '/compact 文案不能再说原文取不回')
+  assert.doesNotMatch(compressDesc, /再也取不回/, '旧恐吓文案不能残留')
   assert.equal(ctx.commands.length, 1)
   assert.equal(ctx.commands[0].name, 'context-status')
   assert.equal(typeof ctx.handlers.get('agent/pre-step'), 'function')
@@ -190,8 +264,32 @@ function lineSession(used = 3600) {
   return session
 }
 
-function usageCtx(session) {
-  const ctx = fakeCtx(session)
+function capturePrompt(captured) {
+  return {
+    async assemble() {
+      return {
+        tools: [
+          { name: 'compress' },
+          { name: 'context_map' },
+          { name: 'session_event_read' },
+        ],
+        sections: [{ name: 'ebbing-context' }],
+      }
+    },
+    section(section) {
+      captured.push(section.text)
+      return () => {}
+    },
+  }
+}
+
+async function warmAgent(ctx, id = 'a1') {
+  const listener = ctx.handlers.get('agent/created')
+  if (typeof listener === 'function') await listener({ agent: { id } })
+}
+
+function usageCtx(session, options = {}) {
+  const ctx = fakeCtx(session, options)
   // 会话搜索必须装着：提醒现在走同一道闸门（回归修复），没装就不叫醒。
   ctx.tools = { register: () => () => {}, get: (name) => (name === 'session_event_read' || name === 'session_event_search' ? {} : undefined) }
   ctx.tokenMeter = { measure: () => ({ totalTokens: session.used }) }
@@ -243,6 +341,21 @@ await check('到线：pre-step 当步直接写内联提醒，不叫醒', async (
   assert.equal(inline.length, 1, '到线要当步写提醒')
   assert.equal(step.agent.followups.length, 0, '到线不再 followup')
   assert.equal(onlyKind(session, MARKER_KIND).length, 1, '先写轮次标记')
+})
+
+await check('冷 cache 首步只热 cache：不写标记/到线提醒，下一步才正常写', async () => {
+  const session = lineSession(3600)
+  const ctx = usageCtx(session, { warm: false })
+  apply(ctx, LINE_CONFIG)
+  const first = STEP(3, 1)
+  await ctx.handlers.get('agent/pre-step')(first, () => {})
+  assert.equal(onlyKind(session, NOTICE_KIND).length, 0, '冷 cache 本步工具未装配，不能写可执行提醒')
+  assert.equal(onlyKind(session, MARKER_KIND).length, 0, '冷 cache 本步不写标记')
+  assert.equal(first.agent.followups.length, 0, '冷 cache 不叫醒')
+
+  const second = STEP(3, 2)
+  await ctx.handlers.get('agent/pre-step')(second, () => {})
+  assert.equal(onlyKind(session, NOTICE_KIND).length, 1, '下一步 warm 后补发到线提醒')
 })
 
 await check('到线即使没有可压位置：也发同一条轮内提醒，每次越线只发一次', async () => {
@@ -1964,6 +2077,27 @@ await check('未闭合压缩事务：pre-step 直接抛红，且一个节点都�
   assert.equal(session.appends.length, before, '这一轮一个节点都不许写（写下去只会更难修）')
 })
 
+await check('冷 cache 首步也必须先跑未闭合事务护栏，不能把报红拖到第二步', async () => {
+  const msg = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '你好' }] }
+  const session = loggedSession([1], [msg], [
+    [1, { type: 'user/message', data: msg }],
+    [2, { type: 'turn/start', data: { turn: 1 } }],
+    [3, { type: 'compaction/start', data: { compactionId: 'c-cold-open', turn: 1 } }],
+  ])
+  const ctx = usageCtx(session, { warm: false })
+  apply(ctx, { ...DEFAULTS })
+  const before = session.appends.length
+  let thrown = null
+  try {
+    await ctx.handlers.get('agent/pre-step')(STEP(2), () => {})
+  } catch (error) {
+    thrown = error
+  }
+  assert.ok(thrown, '冷 cache 首步也要抛红')
+  assert.match(String(thrown.message), /没有结束的压缩事务/)
+  assert.equal(session.appends.length, before, '冷 cache 首步仍不得写节点')
+})
+
 await check('未闭合事务但宿主已认领（后面有 session/end-seed）：不报红，照常走', async () => {
   const msg = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '你好' }] }
   const session = loggedSession([1], [msg], [
@@ -2468,6 +2602,33 @@ await check('没装会话搜索插件：不写提醒（地图、工具与到线 
   assert.equal(step3.agent.followups.length, 0, '提醒走内联，不走 followup')
 })
 
+await check('alpha.3 tools.get 无 root 抛错：按没装会话搜索处理，compress 返回停用回执', async () => {
+  const session = usageSession(900)
+  const ctx = usageCtx(session)
+  const registered = []
+  ctx.tools = {
+    register: (tool) => (registered.push(tool), () => {}),
+    get: () => { throw new Error('ToolRegistryUnavailableError') },
+  }
+  apply(ctx, { ...DEFAULTS, reservedTokens: 0 })
+  const step = STEP(3)
+  await assert.doesNotReject(
+    () => ctx.handlers.get('agent/pre-step')(step, () => {}),
+    'tools.get 抛错不能把 pre-step 打断',
+  )
+  assert.equal(step.agent.followups.length, 0, '没有可用 root 时按会话搜索不可用处理，不叫醒')
+  assert.equal(onlyKind(session, NOTICE_KIND).length, 0, '也不许写到线提醒')
+
+  // 真正区分新旧代码：旧代码在 compress.execute 内抛错，回执不带「会话搜索」；
+  // 新代码 missingSessionQuery 先返回停用文案。只钉 pre-step 不 reject 会被外层
+  // try/catch 吸收，负向验证仍是绿的。
+  const agent = wakeAgent()
+  agent.session = session
+  const tool = registered.find((t) => t.name === 'compress')
+  const res = await tool.execute({}, { agent, callId: 'no-root-call' })
+  assert.match(String(res.text), /会话搜索/, 'compress 回执要说明会话搜索停用，而不是抛 registry 错误')
+})
+
 await check('读不到表层：不抛异常、留可见说明（不装作可压）', async () => {
   const session = lineSession(3600)
   const ctx = usageCtx(session)
@@ -2551,9 +2712,10 @@ await check('B3 回归：关掉会话搜索时，系统提示不再承诺「按�
   const session = usageSession(120)
   const ctx = usageCtx(session)
   const captured = []
-  ctx.get = (name) => (name === 'systemPrompt' ? { section: (s) => { captured.push(s.text); return () => {} } } : name === 'commands' ? { register: () => () => {} } : undefined)
+  ctx.get = (name) => (name === 'systemPrompt' ? capturePrompt(captured) : name === 'commands' ? { register: () => () => {} } : undefined)
   apply(ctx, { ...DEFAULTS, requireSessionQuery: false })
-  const text = captured.map((t) => (typeof t === 'function' ? t({ session }) : t)).join('')
+  await warmAgent(ctx)
+  const text = captured.map((t) => (typeof t === 'function' ? t({ agent: { id: 'a1' } }) : t)).join('')
   const legacy = captured.map((t) => (typeof t === 'function' ? t({ agent: { id: 'a1' } }) : t)).join('')
   assert.equal(legacy, text, '旧宿主的 context.agent 路径仍要能得到同一份根提示')
   assert.match(text, /若装了会话搜索/, '要说清能不能查回来取决于装没装，不能无条件承诺')
@@ -2570,8 +2732,9 @@ await check('子代理系统提示：说轮内提醒，不再说“收尾叫醒�
   const ctx = usageCtx(session)
   ctx.agents = { requireInitiator: () => ({ id: 'sub-prompt' }) }
   const captured = []
-  ctx.get = (name) => (name === 'systemPrompt' ? { section: (s) => { captured.push(s.text); return () => {} } } : name === 'commands' ? { register: () => () => {} } : undefined)
+  ctx.get = (name) => (name === 'systemPrompt' ? capturePrompt(captured) : name === 'commands' ? { register: () => () => {} } : undefined)
   apply(ctx, { ...DEFAULTS })
+  await warmAgent(ctx, 'sub-prompt')
   const text = captured.map((t) => (typeof t === 'function' ? t({ session }) : t)).join('')
   assert.match(text, /每轮开头/, '子代理提示要说轮首/轮内')
   assert.match(text, /不会在轮后另开压缩轮/, '要明确不再轮后开压缩轮')
@@ -2582,8 +2745,9 @@ await check('B3 对照：默认开着时仍然明确点名 session_event_read �
   const session = usageSession(120)
   const ctx = usageCtx(session)
   const captured = []
-  ctx.get = (name) => (name === 'systemPrompt' ? { section: (s) => { captured.push(s.text); return () => {} } } : name === 'commands' ? { register: () => () => {} } : undefined)
+  ctx.get = (name) => (name === 'systemPrompt' ? capturePrompt(captured) : name === 'commands' ? { register: () => () => {} } : undefined)
   apply(ctx, { ...DEFAULTS })
+  await warmAgent(ctx)
   const text = captured.map((t) => (typeof t === 'function' ? t({ agent: { id: 'a1' } }) : t)).join('')
   assert.match(text, /session_event_read/, '默认情况下要告诉模型用哪个工具取回')
   assert.match(text, /会直接停用/, '没装会话搜索时会停用，这句要保留')
@@ -2599,8 +2763,9 @@ await check('系统提示的 to 半句：l0 是轮号、l1/l2 是块序号（改
   const session = usageSession(120)
   const ctx = usageCtx(session)
   const captured = []
-  ctx.get = (name) => (name === 'systemPrompt' ? { section: (s) => { captured.push(s.text); return () => {} } } : name === 'commands' ? { register: () => () => {} } : undefined)
+  ctx.get = (name) => (name === 'systemPrompt' ? capturePrompt(captured) : name === 'commands' ? { register: () => () => {} } : undefined)
   apply(ctx, { ...DEFAULTS })
+  await warmAgent(ctx)
   const text = captured.map((t) => (typeof t === 'function' ? t({ agent: { id: 'a1' } }) : t)).join('')
   assert.match(text, /压缩时 to 的轮号照〔轮次标记〕认；l1\/l2 的 to 是块序号，不是轮号/, '问题 1 依赖这句提示')
   assert.doesNotMatch(text, /压缩时写 to 就照它认轮号/, '旧句不能回来')
@@ -2785,6 +2950,163 @@ await check('resetGrowthBaseline 清掉 compressible/envBlocked/compressTurn/com
   assert.equal(st.zonesTurn, null, 'zonesTurn 区快照必须清')
   assert.equal(st.zonesOver, null, 'zonesOver 区超限快照必须清')
   assert.equal(st.lineOn, true, '到线灯按压缩后 ratio 复位')
+})
+
+await check('apply 接线：rc.5 给工具挂 when，agent/created 后提示段按 works 返回', async () => {
+  const registered = []
+  let assembly = { tools: [
+    { name: 'compress' }, { name: 'context_map' },
+    { name: 'session_event_read' }, { name: 'session_event_search' },
+  ], sections: [{ name: 'ebbing-context' }] }
+  const prompt = {
+    calls: [],
+    async assemble(context) {
+      prompt.calls.push(context)
+      return assembly
+    },
+    section(section) {
+      prompt.sectionDef = section
+      return () => {}
+    },
+  }
+  const ctx = fakeCtx(null)
+  const originalGet = ctx.get.bind(ctx)
+  ctx.get = (name) => (name === 'systemPrompt' ? prompt : originalGet(name))
+  ctx.tools = {
+    register(tool, options) {
+      registered.push({ tool, options })
+      return () => {}
+    },
+    resolve() {},
+  }
+  ctx.agents.list = () => []
+  apply(ctx, { ...DEFAULTS })
+
+  assert.equal(registered.length, 2)
+  for (const { options } of registered) {
+    assert.equal(typeof options?.when, 'function', 'rc.5 必须给两个工具都传 when')
+  }
+  const agent = { id: 'a1', session: { id: 'a1' } }
+  const before = registered[0].options.when({ agent })
+  assert.equal(before, false, 'agent/created 前冷 cache 必须隐藏')
+  const onCreate = ctx.handlers.get('agent/created')
+  assert.equal(typeof onCreate, 'function')
+  await onCreate({ agent })
+  const after = registered[0].options.when({ agent })
+  assert.equal(after, true)
+  const promptText = prompt.sectionDef.text({ agent })
+  assert.ok(promptText.length > 0, 'works 后提示段恢复原文')
+  assert.match(promptText, /本机装了分层压缩/)
+
+  // 同一个 apply 的后续 agent 走 PTC：when 必须转为隐藏，提示段为空。
+  const ptcAgent = { id: 'a2', session: { id: 'a2' } }
+  assembly = { tools: [{ name: 'run_code' }], sections: [{ name: 'ebbing-context' }] }
+  await onCreate({ agent: ptcAgent })
+  assert.equal(registered[0].options.when({ agent: ptcAgent }), false)
+  assert.equal(prompt.sectionDef.text({ agent: ptcAgent }), '')
+
+  // 写路径闸门：PTC 会话不写任何节点、不发提醒、不动 goal、不印地图。
+  let preNext = 0
+  await ctx.handlers.get('agent/pre-step')({ agent: ptcAgent, turn: 1, step: 1 }, () => { preNext += 1 })
+  assert.equal(preNext, 1, 'pre-step 必须继续但自身 no-op')
+  await ctx.handlers.get('agent/turn-stopping')({ agent: ptcAgent })
+  let errorNext = 0
+  await ctx.handlers.get('agent/request-error')({ agent: ptcAgent, failure: { code: 'X' } }, () => { errorNext += 1 })
+  assert.equal(errorNext, 1, 'request-error 必须继续但自身 no-op')
+  const cmd = ctx.commands[0].handler({ agent: ptcAgent })
+  assert.equal(cmd.kind, 'success')
+  assert.match(cmd.text, /不参与 Ebbing Context/)
+  const noAgentCmd = ctx.commands[0].handler({})
+  assert.equal(noAgentCmd.kind, 'success')
+  assert.match(noAgentCmd.text, /不参与 Ebbing Context/)
+})
+
+await check('apply 接线：不支持会话即使漏调工具也抛错，不冒充成功', async () => {
+  const registered = []
+  const prompt = {
+    async assemble() { return { tools: [{ name: 'run_code' }], sections: [{ name: 'ebbing-context' }] } },
+    section() { return () => {} },
+  }
+  const ctx = fakeCtx(null)
+  const originalGet = ctx.get.bind(ctx)
+  ctx.get = (name) => (name === 'systemPrompt' ? prompt : originalGet(name))
+  ctx.tools = {
+    register(tool) {
+      registered.push(tool)
+      return () => {}
+    },
+    resolve() {},
+  }
+  ctx.agents.list = () => []
+  apply(ctx, { ...DEFAULTS, requireSessionQuery: false })
+  const agent = { id: 'ptc' }
+  await ctx.handlers.get('agent/created')({ agent })
+  const mapTool = registered.find((tool) => tool.name === 'context_map')
+  await assert.rejects(
+    () => mapTool.execute({}, { agent, callId: 'c1' }),
+    /不参与/,
+  )
+  const compressTool = registered.find((tool) => tool.name === 'compress')
+  await assert.rejects(
+    () => compressTool.execute({}, { agent, callId: 'c2' }),
+    /不参与/,
+    'compress 的模式拒绝也必须抛错，不能被外层 catch 变成成功文本',
+  )
+})
+
+await check('apply 接线：gate-on 缺会话搜索时命令与两个工具都抛可操作原因', async () => {
+  const registered = []
+  const prompt = {
+    async assemble() {
+      return {
+        tools: [{ name: 'compress' }, { name: 'context_map' }],
+        sections: [{ name: 'ebbing-context' }],
+      }
+    },
+    section() { return () => {} },
+  }
+  const ctx = fakeCtx(null)
+  const originalGet = ctx.get.bind(ctx)
+  ctx.get = (name) => (name === 'systemPrompt' ? prompt : originalGet(name))
+  ctx.tools = {
+    register(tool) { registered.push(tool); return () => {} },
+    resolve() {},
+  }
+  ctx.agents.list = () => []
+  apply(ctx, { ...DEFAULTS, requireSessionQuery: true })
+  const agent = { id: 'no-search' }
+  await ctx.handlers.get('agent/created')({ agent })
+
+  const cmd = ctx.commands[0].handler({ agent })
+  assert.match(cmd.text, /会话搜索/, '命令要给出可操作的会话搜索说明')
+  for (const name of ['context_map', 'compress']) {
+    const tool = registered.find((entry) => entry.name === name)
+    await assert.rejects(
+      () => tool.execute({}, { agent, callId: `c-${name}` }),
+      /会话搜索/,
+      `${name} 的模式拒绝必须是 isError，且带可操作原因`,
+    )
+  }
+})
+
+await check('apply 接线：无 systemPrompt 时 fail-closed，两个工具都拒绝而不是旧回退', async () => {
+  const registered = []
+  const ctx = fakeCtx(null)
+  ctx.get = (name) => (name === 'commands' ? { register: () => () => {} } : undefined)
+  ctx.tools = {
+    register(tool) { registered.push(tool); return () => {} },
+  }
+  apply(ctx, { ...DEFAULTS, requireSessionQuery: true })
+  const agent = { id: 'old-no-search' }
+
+  for (const name of ['context_map', 'compress']) {
+    const tool = registered.find((entry) => entry.name === name)
+    await assert.rejects(
+      () => tool.execute({}, { agent, callId: `c-${name}` }),
+      /systemPrompt/,
+      `${name} 不能在没有 systemPrompt 时 fail-open`,
+    )
+  }
 })
 
 console.log(`prestep 冒烟测试全部通过（${passed} 项）`)

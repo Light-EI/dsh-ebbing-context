@@ -94,6 +94,22 @@ check('并行调用：放弃（不能连累别的调用变孤儿）', () => {
   assert.equal(session.appends.length, 0)
 })
 
+check('只有 snapshotEvents 没有 log 时也能精确配对 compress', () => {
+  const events = []
+  events[10] = { type: 'assistant/message', data: { message: callMessage([['compress', 'c1']]) } }
+  events[11] = { type: 'tool/result', data: { message: resultMessage('c1') } }
+  // 再加一个宿主会跳过的空节点：消息数 2、节点数 3。精确路径仍能找到 c1；
+  // 旧实现拿不到日志时，按下标兜底会因 n(2) !== nodes.length(3) 返回 node-unknown。
+  events[12] = { type: 'assistant/message', data: { message: { role: 'assistant', content: [] } } }
+  const session = fakeSession([10, 11, 12], [callMessage([['compress', 'c1']]), resultMessage('c1')])
+  session.snapshotEvents = () => events
+  session.deriveEventMessage = (event) => event && event.data && event.data.message
+  const queue = new Map()
+  rememberFold(queue, 'c1', ['x'])
+  const got = inspectTail(session, queue)
+  assert.deepEqual(got.pair, { callId: 'c1', callAt: 0, resultAt: 1 })
+})
+
 check('返回对不上：放弃改写，尾巴原样', () => {
   const session = fakeSession([10, 11], [callMessage([['compress', 'c1']]), resultMessage('other')])
   const queue = new Map()
