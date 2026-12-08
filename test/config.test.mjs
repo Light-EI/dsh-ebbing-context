@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { validateConfig, DEFAULTS } from '../lib/config.js'
 import { mergeConfig } from '../index.js'
 
-const KNOWN_TOP = ['budget', 'segment', 'title', 'notice', 'pruneFirst', 'foldCallRecord', 'requireSessionQuery', 'reservedTokens', 'triggerPct', 'keepTurns']
+const KNOWN_TOP = ['budget', 'segment', 'title', 'notice', 'pruneFirst', 'foldCallRecord', 'requireSessionQuery', 'presetSync', 'reservedTokens', 'triggerPct', 'keepTurns']
 
 let failed = 0
 let total = 0
@@ -95,6 +95,14 @@ if (DEFAULTS.notice.notifySubagents !== true) {
 }
 accept('notice.notifySubagents = false（想安静时关掉）', { notice: { notifySubagents: false } })
 reject('notice.notifySubagents 写成字符串', { notice: { notifySubagents: 'yes' } }, '应该是 true 或 false')
+// presetSync 默认关闭（安装插件本身不改宿主 preset）；打开/关闭都必须是布尔。
+if (DEFAULTS.presetSync !== false) {
+  console.error('FAIL DEFAULTS.presetSync 应为 false（默认不改宿主 preset）')
+  failed++
+}
+accept('presetSync = false（默认）', { presetSync: false })
+accept('presetSync = true（用户手动开启）', { presetSync: true })
+reject('presetSync 写成字符串', { presetSync: 'yes' }, '应该是 true 或 false')
 // 0.1.11 的模板把 notifySubagents 写到了根上：装过那版的人不能因此启动即失败
 {
   const migrated = { notifySubagents: true }

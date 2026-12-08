@@ -34,19 +34,21 @@ const mod = captured && captured.factory((name) => {
 })
 
 // 共享配置表单的替身：settings.section 页通过 ui-settings 的 configForms 读同一份配置。
-const snapshot = { status: 'ready', value: {}, revision: 7, writable: true }
-const fakeFormController = {
-  getSnapshot: () => snapshot,
-  subscribe: () => () => {},
-  mutate: async () => true,
+const makeForms = (value = {}, writable = true) => {
+  const snapshot = { status: 'ready', value, revision: 7, writable }
+  const controller = {
+    getSnapshot: () => snapshot,
+    subscribe: () => () => {},
+    mutate: async () => true,
+  }
+  return {
+    get: () => controller,
+    whileServed: (_namespaces, register) => {
+      const off = register(new Set(['dsh-ebbing-context']))
+      return typeof off === 'function' ? off : () => {}
+    },
+  }
 }
-const makeForms = () => ({
-  get: () => fakeFormController,
-  whileServed: (_namespaces, register) => {
-    const off = register(new Set(['dsh-ebbing-context']))
-    return typeof off === 'function' ? off : () => {}
-  },
-})
 const makeSlots = (registrations) => ({
   inject: (_name, fn) => fn(),
   register: (def, comp) => {
@@ -139,13 +141,16 @@ function applyOn(host) {
   mod.apply(host.ctx)
   const row = host.find('plugins.row.config')
   const section = host.find('settings.section')
+  const overlay = host.find('shell.overlay')
   return {
     host,
     row,
     section,
+    overlay,
     label: section ? section.def.label() : null,
     page: row ? render(row.comp, pageProps) : '',
     pageSection: section ? render(section.comp, {}) : '',
+    overlayPage: overlay ? render(overlay.comp, {}) : '',
   }
 }
 function applyWith(services) {
@@ -159,6 +164,8 @@ const en = applyWith({ locale: makeLocale('en'), configForms: makeForms() })
 const fallback = applyWith({ configForms: makeForms() }) // 拿不到 locale 服务：退回中文
 const noForms = applyWith({ locale: makeLocale('en') }) // 拿不到 configForms：行页仍在（且必须是英文）、设置页不出现
 const noServices = applyWith({}) // 什么都没有：行页仍在，不抛
+const introOn = applyWith({ locale: makeLocale('zh'), configForms: makeForms({ presetSync: true }) }) // 已开启：不该再弹首次安装提示
+const readOnly = applyWith({ locale: makeLocale('zh'), configForms: makeForms({ presetSync: false }, false) }) // 只读 profile：弹了也开不了
 
 let failed = 0
 const check = (name, ok, detail = '') => {
@@ -174,7 +181,13 @@ check('中文分组', zh.page.includes('配额') && zh.page.includes('行为'))
 check('中文使用注意', zh.page.includes('使用注意：'))
 check('中文按钮', zh.page.includes('保存') && zh.page.includes('放弃修改'))
 check('中文详情按钮', zh.page.includes('详情'))
-check('中文环境不出现英文标题/标签', !zh.page.includes('Ebbing Context') && !zh.page.includes('L1 share'))
+check('中文环境不出现英文标题/标签（使用注意里的产品名除外）',
+  !zh.page.replace('Ebbing Context 使用注意：', '').includes('Ebbing Context') && !zh.page.includes('L1 share'))
+check('中文使用注意说明选项默认关闭', zh.page.includes('默认关闭') && zh.page.includes('关闭标准/创造模式的原生自动压缩'))
+check('中文使用注意说明开启后的覆盖行为', zh.page.includes('手改会在启动或预设重新加载时被覆盖'))
+check('中文使用注意按基础组件解释不工作条件',
+  zh.page.includes('基础组件') && zh.page.includes('PTC、极简'))
+check('中文字段有 presetSync', zh.page.includes('关闭标准/创造模式的原生自动压缩'))
 check('中文环境不出现英文按钮', !zh.page.includes('Discard changes') && !zh.page.includes('Details'))
 
 // —— 英文宿主：只出英文 ——
@@ -182,14 +195,30 @@ check('英文标题', en.page.includes('Ebbing Context'))
 check('英文提示', en.page.includes('Click "Save" at the bottom'))
 check('英文字段标签', en.page.includes('L1 share') && en.page.includes('L1 block limit'))
 check('英文分组', en.page.includes('Quota') && en.page.includes('Behavior'))
-check('英文使用注意', en.page.includes('built-in auto-compaction'))
+check('英文使用注意说明选项默认关闭', en.page.includes('off by default') && en.page.includes('Disable native auto-compaction in Standard/Creator'))
+check('英文使用注意说明开启后的覆盖行为', en.page.includes('overwritten at startup or when the presets are reloaded'))
+check('英文使用注意按基础组件解释不工作条件',
+  en.page.includes('DSH base components') && en.page.includes('PTC, Minimal'))
+check('英文字段有 presetSync', en.page.includes('Disable native auto-compaction in Standard/Creator'))
 check('英文按钮', en.page.includes('Save') && en.page.includes('Discard changes'))
 check('英文详情按钮', en.page.includes('Details'))
 check('英文环境不出现中文标题/标签', !en.page.includes('EC上下文设置') && !en.page.includes('配额'))
 check('英文环境不出现中文按钮', !en.page.includes('放弃修改'))
 
+// —— 首次安装提示：只在 presetSync 未开启时出现，且中英各一份 ——
+check('中文首次安装提示', zh.overlayPage.includes('Ebbing Context 已安装并启用')
+  && zh.overlayPage.includes('开关默认关闭') && zh.overlayPage.includes('手改会在启动或预设重新加载时被覆盖'))
+check('英文首次安装提示', en.overlayPage.includes('Ebbing Context is installed and enabled')
+  && en.overlayPage.includes('Switch off by default') && en.overlayPage.includes('overwritten at startup or when the presets are reloaded'))
+check('已开启 presetSync 时不弹首次安装提示', introOn.overlayPage === '')
+check('没有 configForms 时不注册首次安装提示', !noForms.overlay)
+check('只读 profile 不弹首次安装提示', readOnly.overlayPage === '')
+check('首装弹窗说明运行中重载需重启', zh.overlayPage.includes('需重启 DSH') && en.overlayPage.includes('restart DSH'))
+
 // —— 拿不到 locale 服务：退回中文（老宿主/测试环境） ——
-check('无 locale 服务时行页退回中文', fallback.page.includes('EC上下文设置') && !fallback.page.includes('Ebbing Context'))
+check('无 locale 服务时行页退回中文',
+  fallback.page.includes('EC上下文设置')
+  && !fallback.page.replace('Ebbing Context 使用注意：', '').includes('Ebbing Context'))
 check('只有 configForms 没有 locale 时不注册设置页（不拿中文顶替）',
   Boolean(fallback.row) && !fallback.section)
 
@@ -242,4 +271,4 @@ if (failed) {
   console.error(`client 渲染断言 ${failed} 项失败`)
   process.exit(1)
 }
-console.log('client 渲染与语言跟随冒烟全部通过（41 项）')
+console.log('client 渲染与语言跟随冒烟全部通过（54 项）')

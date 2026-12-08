@@ -16,7 +16,18 @@ import { userMessage } from './lib/messages.js'
 import { rememberFold, forgetFold, foldCallRecordEx, callNodeOf, FOLD_KIND } from './lib/callfold.js'
 import { makeLogger, logStatus } from './lib/log.js'
 import { createModeGate, hostMissing, modeReasonText } from './lib/mode.js'
+import { createPresetSync } from './lib/preset-sync.js'
+import { createPresetScheduler } from './lib/preset-scheduler.js'
 import { lastStateFailure, lastStateFallback, readGrowth, writeGrowth } from './lib/state.js'
+
+// 模块首次 import 时创建；冷启动路径在配置事务外，不能放到 apply() 里（运行期安装/HMR 重载时模块可能在事务内求值，此时写入会 give-up，需重启 DSH；HMR
+// 重载时 apply 会在事务内，interval 会继承 HMR 的 AsyncLocalStorage）。
+let presetSchedulerLog = () => {}
+const presetScheduler = createPresetScheduler({
+  log: (event, detail) => presetSchedulerLog(event, detail),
+})
+// 模块级世代：同一模块实例内重新 apply 时，旧 controller 的退避还原必须失效。
+let presetSyncGeneration = 0
 
 export const name = NAME
 // 宿主会按这份表决定"服务没就绪就不加载插件"。`sessionProjections` 只是性能退路
@@ -69,6 +80,7 @@ try {
     keepTurns: V(Schema.number().min(1).max(50).default(DEFAULTS.keepTurns)),
     triggerPct: V(Schema.number().min(0.1).max(0.99).default(DEFAULTS.triggerPct)),
     requireSessionQuery: V(Schema.boolean().default(DEFAULTS.requireSessionQuery)),
+    presetSync: V(Schema.boolean().default(DEFAULTS.presetSync)),
   })
 } catch {
   Config = undefined
@@ -186,6 +198,98 @@ export function apply(ctx, rawConfig = {}) {
   // **不会重新 apply**，所以启动时的快照会在改完参数后一直生效。这里改成每次读都解引用。
   const config = makeLiveConfig(rawConfig)
   const log = makeLogger('ebbing-context')
+  // 可选预设同步：默认关闭。configEditor 是 profile 层服务，晚到也要能接上；
+  // 缺了就不写任何配置，插件其它功能照常工作。
+  let presetSync = null
+  let presetSyncUnavailableLogged = false
+  // 关键：edit()/restore() 不能在宿主的配置事务里直接跑。interval 在模块首次
+  // import 时创建（启动路径事务外），schedule() 只置 pending；真正写由 interval
+  // 回调执行。这里只把 logger 接到本次 apply 的 logger 上。
+  presetSchedulerLog = log
+  // 停用超过宽限期后再次启用：取消遗留的停表定时器并复用/重开。
+  presetScheduler.reopen()
+  const presetRetryDelays = [1000, 3000, 10000]
+  const runPresetAction = async (attempt = 0) => {
+    if (!presetSync) return
+    const result = config.presetSync ? await presetSync.sync() : await presetSync.restore()
+    if (result && result.retry) {
+      if (attempt >= presetRetryDelays.length) {
+        log('preset-sync-give-up', { attempts: attempt + 1 })
+        return
+      }
+      const timer = setTimeout(() => {
+        presetScheduler.schedule(() => runPresetAction(attempt + 1))
+      }, presetRetryDelays[attempt])
+      if (timer && typeof timer.unref === 'function') timer.unref()
+    }
+  }
+  const runUnloadRestore = async (controller, attempt = 0, generation = 0) => {
+    // 卸载还原还在退避时插件被重新 apply：旧 controller 的 editor 可能已过期，
+    // 不能拿它盖掉新 apply 刚写的镜像。
+    if (generation !== presetSyncGeneration) {
+      log('preset-sync-restore-superseded', { generation })
+      return
+    }
+    const result = await controller.restore()
+    if (generation !== presetSyncGeneration) {
+      log('preset-sync-restore-superseded', { generation })
+      return
+    }
+    if (result && result.retry) {
+      if (attempt >= presetRetryDelays.length) {
+        log('preset-sync-give-up', { phase: 'unload-restore', attempts: attempt + 1 })
+        return
+      }
+      const timer = setTimeout(() => {
+        presetScheduler.schedule(() => runUnloadRestore(controller, attempt + 1, generation))
+      }, presetRetryDelays[attempt])
+      if (timer && typeof timer.unref === 'function') timer.unref()
+    }
+  }
+  const requestPresetAction = () => presetScheduler.schedule(() => runPresetAction(0))
+  // close() 只启动宽限期，不立刻清 interval；Cordis 的父子 fiber cleanup 不在
+  // 同一个微任务里，子 fiber 的“排队还原”可以晚于这里进来。
+  ctx.effect(() => () => presetScheduler.close())
+  // 老测试桩/极小装配可能没有 ctx.inject；真实宿主必有。缺了只跳过可选项。
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['configEditor'], (scope) => {
+      if (!scope.configEditor) {
+        if (!presetSyncUnavailableLogged) {
+          presetSyncUnavailableLogged = true
+          log('preset-sync-unavailable', { reason: 'configEditor missing' })
+        }
+        return
+      }
+      const controller = createPresetSync({ editor: scope.configEditor, log })
+      const generation = ++presetSyncGeneration
+      presetSync = controller
+      presetSyncUnavailableLogged = false
+      scope.effect(() => {
+        requestPresetAction()
+        return () => {
+          if (presetSync === controller) presetSync = null
+          // 停用/卸载时仍要尝试还原；这里只排队，不碰 configEditor 事务，
+          // 并复用与同步相同的 1s/3s/10s 退避。
+          presetScheduler.schedule(() => runUnloadRestore(controller, 0, generation))
+        }
+      }, 'ebbing-context: preset sync')
+      // configEditor 晚到/测试桩先 apply：效果与启动时一致。
+      requestPresetAction()
+    })
+  }
+  // inject 的回调在服务缺失时根本不会执行；等过一个启动窗口再记，避免 configEditor
+  // 只是晚到时留下一条假的“missing”日志。
+  if (config.presetSync && typeof setTimeout === 'function') {
+    const probeTimer = setTimeout(() => {
+      if (presetSync || presetSyncUnavailableLogged) return
+      if (typeof ctx.get === 'function' && !ctx.get('configEditor')) {
+        presetSyncUnavailableLogged = true
+        log('preset-sync-unavailable', { reason: 'configEditor missing' })
+      }
+    }, 5000)
+    if (probeTimer && typeof probeTimer.unref === 'function') probeTimer.unref()
+    ctx.effect(() => () => { clearTimeout(probeTimer) })
+  }
   // 模型零痕迹闸门：不支持会话的判定、缓存、when/restrict 分支都在 lib/mode.js。
   // 必须在 rebuild() 之前创建，工具注册才能拿到 when；prompt section 也读它。
   const modeGate = createModeGate({ ctx, config, log })
@@ -258,6 +362,11 @@ export function apply(ctx, rawConfig = {}) {
   // dispose，这样 stop 最后执行，先撤工具/提示段、再撤 restriction，不会先露工具。
   ctx.effect(() => () => modeGate.stop())
   rebuild()
+  // 配置重载（profile 重组、插件开关、HMR）结束后再给 presetSync 一次机会；
+  // 目标行晚到超过首轮重试、或上次 give-up 时，不必等下一次手动改配置。
+  ctx.on('app-boot/config-reload', () => {
+    if (presetSync) requestPresetAction()
+  })
   ctx.on('loader/volatile-update', () => {
     // 宿主这个事件本来就按 fiber 过滤、只送达本插件的监听器（cordis-plugin-loader 的
     // `_commitVolatile` 里 `Context.filter` 只放行 owner.fiber === fiber 才 emit），
@@ -266,6 +375,9 @@ export function apply(ctx, rawConfig = {}) {
     // 注册出去的提示词与工具描述会停在旧数字上，和运行时行为不一致。
     rebuild()
     modeGate.invalidate()
+    // presetSync 是活配置：打开后同步、关闭后还原，但写操作必须由
+    // presetScheduler 在事务外执行；这里只排队。其它字段变化时动作也是幂等的。
+    if (presetSync) requestPresetAction()
   })
 
   // /context-status：只读，给人看。插件出问题时先看它，而不是去翻日志文件。

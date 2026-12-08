@@ -81,12 +81,37 @@ function fakeCtx(session, options = {}) {
     },
     section() { return () => {} },
   }
-  return {
+  const services = { configEditor: options.configEditor }
+  const pendingInjects = []
+  const ctx = {
     tools,
     commands,
     handlers,
     session,
     toolsApi: { register: null },
+    inject(names, cb) {
+      const run = () => {
+        const scope = { ...ctx }
+        for (const name of names) scope[name] = services[name]
+        cb(scope)
+      }
+      if (names.every((name) => services[name] !== undefined)) run()
+      else pendingInjects.push({ names, run })
+    },
+    provide(name, value) {
+      services[name] = value
+      let again = true
+      while (again) {
+        again = false
+        for (let i = 0; i < pendingInjects.length; i++) {
+          if (pendingInjects[i].names.every((name) => services[name] !== undefined)) {
+            pendingInjects.splice(i, 1)[0].run()
+            again = true
+            break
+          }
+        }
+      }
+    },
     effect(fn) {
       const dispose = fn()
       return typeof dispose === 'function' ? dispose : () => {}
@@ -130,6 +155,7 @@ function fakeCtx(session, options = {}) {
       return () => {}
     },
   }
+  return ctx
 }
 
 await check('/context-status 第一行报告表层读到什么（正向信号）', async () => {
@@ -3107,6 +3133,29 @@ await check('apply 接线：无 systemPrompt 时 fail-closed，两个工具都�
       `${name} 不能在没有 systemPrompt 时 fail-open`,
     )
   }
+})
+
+await check('presetSync 关闭时 configEditor 晚到也不写宿主配置', async () => {
+  const edits = []
+  const inherited = {
+    id: 'standard',
+    plugins: [{ id: 'compaction-basic', name: '@test/compaction-basic', config: { auto: true } }],
+  }
+  const editor = {
+    configuration: () => [{
+      entry: { options: { id: 'preset-standard', config: structuredClone(inherited) } },
+      inherited: structuredClone(inherited),
+      override: {},
+    }],
+    edit: async () => { edits.push(1) },
+  }
+  const ctx = fakeCtx(blockSession(2, 100))
+  ctx.tools = { register: () => () => {} }
+  apply(ctx, { ...DEFAULTS, presetSync: false })
+  // configEditor 尚未到达；服务晚到后也不应在开关关闭时写 preset。
+  ctx.provide('configEditor', editor)
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.equal(edits.length, 0, '开关关闭时任何重试都不能写 preset')
 })
 
 console.log(`prestep 冒烟测试全部通过（${passed} 项）`)

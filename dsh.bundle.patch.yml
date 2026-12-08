@@ -23,6 +23,7 @@
         title:
           maxTokens: 50
         requireSessionQuery: true
+        presetSync: false
         pruneFirst: true
         foldCallRecord: true
         reservedTokens: 0

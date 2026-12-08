@@ -34,7 +34,9 @@ window.__ModuleLoader__.load({
         // 放在页面最上方、不折叠——它比任何一个配置项都更容易把人坑到。
         // 不写死"改哪个文件"（配置入口随安装方式与预设而变），但要说清"关的是什么"，
         // 并直接给一句可以复制给助手/模型的话——用户不必自己去找配置文件。
-        note: '使用注意：如果这套 DSH 开着自带的自动压缩（compaction-basic 的自动压缩，默认在上下文用到约 80% 时自己触发），建议关掉它。它一旦触发，会把这里的多层摘要重新拍平成一段总摘要，分层结构就没了——详细内容要从会话日志里按事件号翻回来，模型不会再看到这些块；插件本身不受影响、照常能压，但效果会打折扣。要关的是「自动压缩」这个行为（通常是一个 auto 之类的开关，或直接停用那个插件），不关也行、只是效果打折。具体在哪一行、怎么改取决于你的安装方式与预设，插件不会替你改宿主配置。不想自己找的话，可以把这句发给你的助手或模型：「帮我关掉 DeepSeek Harness 自带的自动压缩（compaction-basic 的 auto），改完告诉我你动了哪个文件、怎么改回去」，让它去查；也可以先问问它这个功能是做什么的再决定。',
+        note: `Ebbing Context 使用注意：「关闭标准/创造模式的原生自动压缩」默认关闭，本插件默认不改宿主配置。开启后，本插件启动或预设重新加载时会按 DSH 官方配置重建这两个预设，只额外关闭自动压缩（compaction-basic.auto）；你对这两个预设的手改会在启动或预设重新加载时被覆盖。自定义预设不受影响。
+
+本插件依赖 DSH 的基础组件（工具注册面、系统提示组装、会话读回）才能工作。PTC、极简，以及没有开启这些基础组件的自定义预设，本插件不会工作；这些预设不要关闭原生自动压缩。关闭开关、停用或卸载本插件时，恢复开启本功能前这两个预设的配置：原来没有覆盖时回到官方预设，原来已有覆盖时恢复原覆盖；开启期间的手改也会被这次还原覆盖。直接删除插件目录或离线卸载时没有机会执行，需要手动改回。`,
       },
       en: {
         title: 'Ebbing Context',
@@ -53,8 +55,79 @@ window.__ModuleLoader__.load({
         refused: 'The host rejected this save, so nothing was applied. A value may be out of the allowed range, or this field may not be settable this way.',
         failed: 'Save failed: ',
         invalid: 'These values were not submitted: ',
-        note: 'Note: if this DSH installation has the host\'s built-in auto-compaction enabled (compaction-basic\'s auto, triggered by default at about 80% of the context), turning it off is recommended. Once it fires it re-flattens these layered summaries into one big summary and the layered structure is gone — details would have to be read back from the session log by event number, and the model will not see these blocks any more. The plugin itself is unaffected and still compresses, just with a discount. What you want to turn off is the "auto-compaction" behavior (usually an auto switch, or simply disabling that plugin); leaving it on is fine too, just with the discount. Which line to change and how depends on your install method and preset — the plugin will not touch host configuration for you. If you would rather not hunt for it, send this to your assistant or model: "Turn off DeepSeek Harness\'s built-in auto-compaction (compaction-basic\'s auto), and tell me which file you changed and how to revert it", and let it look; you can also ask what the feature does first and then decide.',
+        note: `Ebbing Context note: "Disable native auto-compaction in Standard/Creator" is off by default; this plugin does not change host configuration unless you enable it. When on, it rebuilds the Standard and Creator presets from the current DSH official configuration and only additionally turns off auto-compaction (compaction-basic.auto); your edits to those two presets are overwritten at startup or when the presets are reloaded. Custom presets are unaffected.
+
+This plugin needs DSH base components (tool registry, system-prompt assembly, session read-back) to work. It does not work in PTC, Minimal, or custom presets that do not enable those components; do not turn off native auto-compaction in those presets. Turning the option off, disabling, or uninstalling this plugin through DSH restores the configuration these two presets had before this feature was enabled: if there was no override, they return to the official presets; if there was an override, that override is restored; edits made while it was on are also rolled back by this restore. Deleting the plugin directory or uninstalling offline gives it no chance to restore, so you must revert manually.`,
       },
+    }
+
+    // 首次安装提示：标题先说清「插件已启用」；「默认关闭」只修饰下面这个选项，不放到
+    // 插件名旁边，避免被读成整个插件默认关闭。文案与设置页的选项名逐字一致。
+    const INTRO = {
+      zh: {
+        title: 'Ebbing Context 已安装并启用',
+        subtitle: '有一个可选设置，是否开启由你决定。',
+        optionName: '关闭标准/创造模式的原生自动压缩',
+        optionTag: '开关默认关闭',
+        optionDesc: '为「标准」「创造」两个预设关掉 DSH 自带的自动压缩，避免它把分层摘要拍平。需要宿主提供 configEditor；没有时不会写入。运行中安装/重载本插件后，presetSync 需重启 DSH 才生效。',
+        items: [
+          { lead: '默认关闭：', text: '安装插件不会改动 DSH 配置，只有你手动开启才会生效。' },
+          {
+            lead: '开启会覆盖手改：',
+            text: '开启后，插件按 DSH 官方配置重建「标准」「创造」两个预设，只关掉它们的自动压缩；',
+            emphasis: '你对这两个预设的手改会在启动或预设重新加载时被覆盖。',
+          },
+          {
+            lead: '关闭会还原：',
+            text: '关闭开关、停用或卸载插件，会恢复到开启前的配置（开启期间的手改也会被这次还原覆盖）；',
+            emphasis: '直接删除插件目录或离线卸载不会还原，需要手动改回。',
+          },
+        ],
+        note: '自定义预设不受影响。想开启时，去「设置 → EC上下文设置 → 行为」手动开启。这个提示在同一浏览器只出现一次。',
+        close: '知道了',
+        closeLabel: '关闭',
+      },
+      en: {
+        title: 'Ebbing Context is installed and enabled',
+        subtitle: 'There is one optional setting; it is up to you whether to turn it on.',
+        optionName: 'Disable native auto-compaction in Standard/Creator',
+        optionTag: 'Switch off by default',
+        optionDesc: "Turns off DSH's built-in auto-compaction for the Standard and Creator presets, so it cannot flatten your layered summaries. Requires host configEditor; without it nothing is written. After installing/reloading the plugin at runtime, restart DSH before presetSync can take effect.",
+        items: [
+          { lead: 'Off by default: ', text: 'installing the plugin does not change any DSH configuration; it takes effect only if you turn it on.' },
+          {
+            lead: 'Turning it on overwrites your edits: ',
+            text: 'the plugin rebuilds the Standard and Creator presets from the official DSH configuration and only turns off their auto-compaction; ',
+            emphasis: 'any edits you made to those two presets are overwritten at startup or when the presets are reloaded.',
+          },
+          {
+            lead: 'Turning it off restores: ',
+            text: 'turning the setting off, or disabling or uninstalling the plugin, restores the configuration from before you turned it on (edits made while it was on are overwritten by this restore); ',
+            emphasis: 'deleting the plugin directory or uninstalling offline does not restore anything, so you have to revert it manually.',
+          },
+        ],
+        note: 'Custom presets are not affected. To turn it on, go to Settings → Ebbing Context → Behavior. This notice appears only once per browser.',
+        close: 'Got it',
+        closeLabel: 'Close',
+      },
+    }
+
+    const INTRO_KEY = 'dsh-ebbing-context:preset-sync-intro-v1'
+    const introSeen = () => {
+      try {
+        const store = globalThis.localStorage
+        return Boolean(store && store.getItem(INTRO_KEY) === '1')
+      } catch {
+        return false
+      }
+    }
+    const markIntroSeen = () => {
+      try {
+        const store = globalThis.localStorage
+        if (store) store.setItem(INTRO_KEY, '1')
+      } catch {
+        /* localStorage 不可用时，本次页面会话内仍然可以关闭 */
+      }
     }
 
     // 设置面板里的标题跟宿主语言走：中文「EC上下文设置」、英文「Ebbing Context」。
@@ -148,6 +221,11 @@ window.__ModuleLoader__.load({
         detailEn: 'After a successful compaction, fold "this compress call + its return" into one short note (saying it was called, succeeded, and what was compressed). The summary body is already at the top as a block, so the copy in the call arguments is pure duplication. The host does not allow rewriting assistant messages, and deleting only the call would leave an orphan result, so the pair is replaced as a whole with one user message before the next request — at the cost of not seeing that call\'s full return.',
       },
       {
+        group: '行为', groupEn: 'Behavior', label: '关闭标准/创造模式的原生自动压缩', labelEn: 'Disable native auto-compaction in Standard/Creator', path: ['presetSync'], kind: 'boolean',
+        detail: '默认关闭。开启后，本插件会在启动或预设重新加载时按 DSH 官方配置重建「标准」和「创造」两个预设，只额外关闭它们的自动压缩（compaction-basic.auto）；这会覆盖你对这两个预设的手改。自定义预设不受影响。关闭开关、停用或卸载本插件时恢复开启本功能前这两个预设的配置：原来没有覆盖时回到官方预设，原来已有覆盖时恢复原覆盖；开启期间的手改也会被这次还原覆盖。直接删除插件目录或离线卸载不会执行还原。需要宿主提供 configEditor；没有时不会写入。运行中安装/重载本插件后，presetSync 需重启 DSH 才生效。',
+        detailEn: 'Off by default. When on, the plugin rebuilds the Standard and Creator presets from the current DSH official configuration at startup or when the presets are reloaded and only additionally turns off their auto-compaction (compaction-basic.auto); this overwrites your edits to those two presets. Custom presets are unaffected. Turning the option off, disabling, or uninstalling through DSH restores the configuration these two presets had before this feature was enabled: if there was no override, they return to the official presets; if there was an override, that override is restored; edits made while it was on are also rolled back by this restore. Deleting the plugin directory or uninstalling offline cannot run the restore. Requires the host configEditor; without it, nothing is written. After installing/reloading the plugin at runtime, restart DSH before presetSync can take effect.',
+      },
+      {
         group: '行为', groupEn: 'Behavior', label: '要求可取回原文', labelEn: 'Require raw-text retrieval', path: ['requireSessionQuery'], kind: 'boolean',
         detail: '它不改变压缩本身：开或关，compress 都照常工作。它只决定「没有取回工具时要不要停用」——开着时，一旦发现没装「会话搜索」，两个工具就停用并说明原因，提醒也不再叫醒，宁可上下文大着也不做取不回的事；关掉时照常压；能不能按事件号查回来，取决于这台机器装没装会话搜索。',
         detailEn: 'Does not change compaction itself: on or off, compress works as usual. It only decides whether to disable when the retrieval tool is missing: when on, if "session search" is not installed, both tools are disabled with the reason, reminders stop, and the context is left large rather than compacting something that cannot be retrieved; when off, compaction proceeds as usual, and whether it can be looked up by event number depends on whether session search is installed on this machine.',
@@ -201,6 +279,7 @@ window.__ModuleLoader__.load({
     const noteStyle = {
       fontSize: '12px',
       lineHeight: '19px',
+      whiteSpace: 'pre-wrap',
       maxWidth: '640px',
       margin: '10px 0 4px',
       padding: '8px 10px',
@@ -233,6 +312,101 @@ window.__ModuleLoader__.load({
       border: '1px solid ' + (kind === 'error' ? 'color-mix(in srgb, #d33 45%, transparent)' : 'color-mix(in srgb, currentColor 18%, transparent)'),
       background: kind === 'error' ? 'color-mix(in srgb, #d33 10%, transparent)' : 'color-mix(in srgb, currentColor 5%, transparent)',
     })
+    const introOverlayStyle = {
+      position: 'fixed', inset: 0, zIndex: 10000, padding: '24px',
+      display: 'flex', alignItems: 'center', justifyContent: 'center',
+      background: 'var(--dsw-alias-bg-mask-1, rgba(0, 0, 0, 0.55))',
+      overscrollBehavior: 'contain',
+    }
+    const introCardStyle = {
+      width: 'min(560px, 100%)',
+      maxHeight: 'min(86vh, calc(100dvh - 24px))',
+      display: 'flex', flexDirection: 'column', overflow: 'hidden',
+      background: 'var(--dsw-alias-bg-layer-2, Canvas)',
+      color: 'var(--dsw-alias-label-primary, CanvasText)',
+      border: 0, borderRadius: 'var(--dsw-radius-panel, 16px)',
+      boxShadow: 'var(--dsw-elevation-prominent, 0 24px 80px rgba(0, 0, 0, 0.38))',
+      fontSize: 'var(--dsh-content-font-size, 14px)', lineHeight: '1.5',
+    }
+    const introHeaderStyle = { flex: '0 0 auto', padding: '22px 14px 12px 24px' }
+    const introTitleRowStyle = { display: 'flex', alignItems: 'flex-start', gap: '12px' }
+    const introTitleStyle = {
+      flex: 1, minWidth: 0, margin: 0,
+      fontSize: 'calc(var(--dsh-content-font-size, 14px) + 2px)',
+      lineHeight: '24px', fontWeight: 600,
+    }
+    const introSubtitleStyle = {
+      margin: '4px 28px 0 0',
+      color: 'var(--dsw-alias-label-primary, CanvasText)',
+      fontSize: 'var(--dsh-content-font-size, 14px)', lineHeight: '22px',
+    }
+    const introCloseStyle = {
+      flex: '0 0 auto', width: '28px', height: '28px', padding: 0,
+      border: 'none', borderRadius: 'var(--dsw-radius-sm, 7px)', background: 'transparent',
+      color: 'var(--dsw-alias-label-secondary, currentColor)',
+      fontSize: '18px', lineHeight: '28px', cursor: 'pointer',
+    }
+    const introScrollStyle = {
+      flex: '1 1 auto', minHeight: 0, overflowY: 'auto',
+      overscrollBehavior: 'contain', padding: '0 24px',
+    }
+    const introOptionStyle = {
+      padding: '12px 14px',
+      border: '0.5px solid var(--dsw-alias-border-l3, rgba(128, 128, 128, 0.3))',
+      borderRadius: 'var(--dsw-radius-md, 8px)',
+      background: 'transparent',
+    }
+    const introOptionHeadStyle = {
+      display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px',
+      marginBottom: '4px',
+    }
+    const introOptionNameStyle = {
+      minWidth: 0, fontSize: 'var(--dsh-content-font-size, 14px)',
+      lineHeight: '22px', fontWeight: 600,
+    }
+    const introOptionTagStyle = {
+      display: 'inline-block', height: '20px', padding: '0 8px',
+      color: 'var(--dsw-alias-label-secondary, CanvasText)',
+      background: 'var(--dsw-alias-interactive-bg-hover, rgba(128, 128, 128, 0.12))',
+      border: '0.5px solid var(--dsw-alias-border-l3, rgba(128, 128, 128, 0.3))',
+      borderRadius: '999px', fontSize: '12px', lineHeight: '19px',
+    }
+    const introOptionDescStyle = {
+      color: 'var(--dsw-alias-label-secondary, currentColor)',
+      fontSize: 'var(--dsh-content-font-size-secondary, 13px)', lineHeight: '20px',
+    }
+    const introListStyle = { margin: '14px 0 0', padding: 0, listStyle: 'none' }
+    const introItemStyle = {
+      display: 'flex', alignItems: 'flex-start', gap: '8px', marginBottom: '8px',
+    }
+    const introBulletStyle = {
+      flex: '0 0 auto', width: '14px', textAlign: 'center',
+      color: 'var(--dsw-alias-label-tertiary, currentColor)', lineHeight: '20px',
+    }
+    const introItemBodyStyle = {
+      flex: 1, minWidth: 0,
+      color: 'var(--dsw-alias-label-secondary, currentColor)',
+      fontSize: 'var(--dsh-content-font-size, 14px)', lineHeight: '20px',
+    }
+    const introLeadStyle = { fontWeight: 600, color: 'var(--dsw-alias-label-primary, CanvasText)' }
+    const introEmphasisStyle = { color: 'var(--dsw-alias-label-primary, CanvasText)' }
+    const introNoteStyle = {
+      margin: '6px 0 0',
+      color: 'var(--dsw-alias-label-secondary, currentColor)',
+      fontSize: 'var(--dsh-content-font-size-secondary, 13px)', lineHeight: '20px',
+    }
+    const introFooterStyle = {
+      flex: '0 0 auto', display: 'flex', justifyContent: 'flex-end',
+      padding: '14px 24px 24px',
+    }
+    const introPrimaryStyle = {
+      minHeight: '36px', padding: '0 16px',
+      fontSize: 'var(--dsh-content-font-size, 14px)', fontWeight: 600,
+      color: 'var(--dsw-alias-label-primary-foreground, #fff)',
+      background: 'var(--dsw-alias-button-primary-fill, #247bbf)',
+      border: '1px solid transparent',
+      borderRadius: 'var(--dsw-radius-md, 8px)', cursor: 'pointer',
+    }
 
     function ConfigPage(props) {
       const { view, form } = props
@@ -476,6 +650,131 @@ window.__ModuleLoader__.load({
           if (!forms || typeof forms.get !== 'function' || typeof forms.whileServed !== 'function') return
           localeApi = scope.locale && typeof scope.locale.getLocale === 'function' ? scope.locale : null
           const formController = forms.get(CONFIG_NS)
+
+          function PresetSyncIntro() {
+            const [snap, setSnap] = useState(() => formController.getSnapshot())
+            const [seen, setSeen] = useState(introSeen)
+            const dismiss = () => { markIntroSeen(); setSeen(true) }
+            useEffect(() => {
+              const update = () => setSnap(formController.getSnapshot())
+              update()
+              return formController.subscribe(update)
+            }, [])
+            const st = snap || { status: 'loading' }
+            const enabled = st.status === 'ready' && st.value && st.value.presetSync === true
+            const visible = st.status === 'ready' && st.writable !== false && !enabled && !seen
+            useEffect(() => {
+              if (enabled && !seen) dismiss()
+            }, [enabled, seen])
+            // 真模态：Escape/Tab 在 document capture 阶段处理，焦点不在卡片里也能拉回；
+            // 打开期间锁背景滚动，关闭时恢复。宿主自己的 Escape 处理会被 capture 拦下。
+            useEffect(() => {
+              if (!visible || typeof document === 'undefined') return undefined
+              const root = document.documentElement
+              const previousOverflow = root.style.overflow
+              const previousFocus = document.activeElement
+              root.style.overflow = 'hidden'
+              const onKey = (event) => {
+                if (event.key === 'Escape') {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  dismiss()
+                  return
+                }
+                if (event.key !== 'Tab') return
+                const dialog = document.getElementById('ebbing-context-intro-dialog')
+                if (!dialog) return
+                const nodes = dialog.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')
+                if (!nodes.length) return
+                const first = nodes[0]
+                const last = nodes[nodes.length - 1]
+                const active = document.activeElement
+                if (!dialog.contains(active)) {
+                  event.preventDefault()
+                  ;(event.shiftKey ? last : first).focus()
+                  return
+                }
+                if (event.shiftKey && active === first) {
+                  event.preventDefault()
+                  last.focus()
+                } else if (!event.shiftKey && active === last) {
+                  event.preventDefault()
+                  first.focus()
+                }
+              }
+              document.addEventListener('keydown', onKey, true)
+              return () => {
+                document.removeEventListener('keydown', onKey, true)
+                root.style.overflow = previousOverflow
+                if (previousFocus && typeof previousFocus.focus === 'function' && document.contains(previousFocus)) {
+                  previousFocus.focus()
+                }
+              }
+            }, [visible])
+            if (!visible) return null
+            const t = activeLocale().startsWith('zh') ? INTRO.zh : INTRO.en
+            return h('div', {
+              style: introOverlayStyle,
+              onClick: (event) => { if (event.target === event.currentTarget) dismiss() },
+            },
+            h('div', {
+              id: 'ebbing-context-intro-dialog',
+              style: introCardStyle,
+              role: 'dialog',
+              'aria-modal': 'true',
+              'aria-labelledby': 'ebbing-context-intro-title',
+              'aria-describedby': 'ebbing-context-intro-subtitle ebbing-context-intro-option',
+            },
+            h('div', { style: introHeaderStyle },
+              h('div', { style: introTitleRowStyle },
+                h('h2', { style: introTitleStyle, id: 'ebbing-context-intro-title' }, t.title),
+                h('button', {
+                  type: 'button',
+                  style: introCloseStyle,
+                  'aria-label': t.closeLabel,
+                  onClick: dismiss,
+                }, '×'),
+              ),
+              h('p', { style: introSubtitleStyle, id: 'ebbing-context-intro-subtitle' }, t.subtitle),
+            ),
+            h('div', { style: introScrollStyle },
+              h('div', { style: introOptionStyle, id: 'ebbing-context-intro-option' },
+                h('div', { style: introOptionHeadStyle },
+                  h('h3', { style: introOptionNameStyle }, t.optionName),
+                  h('span', { style: introOptionTagStyle }, t.optionTag),
+                ),
+                h('div', { style: introOptionDescStyle }, t.optionDesc),
+              ),
+              h('ul', { style: introListStyle },
+                ...t.items.map((item, index) => h('li', { key: index, style: introItemStyle },
+                  h('span', { style: introBulletStyle, 'aria-hidden': 'true' }, '•'),
+                  h('span', { style: introItemBodyStyle },
+                    h('strong', { style: introLeadStyle }, item.lead),
+                    item.text,
+                    item.emphasis ? h('span', { style: introEmphasisStyle }, item.emphasis) : null,
+                  ),
+                )),
+              ),
+              h('p', { style: introNoteStyle }, t.note),
+            ),
+            h('div', { style: introFooterStyle },
+              h('button', {
+                type: 'button',
+                style: introPrimaryStyle,
+                autoFocus: true,
+                onClick: dismiss,
+              }, t.close),
+            )),
+            )
+          }
+
+          // 首次安装/首次打开时弹一次；用户已开启或点过「知道了」后不再出现。
+          // 只用 localStorage 记「看过」，不把 UI 状态写进宿主配置。
+          scope.effect(() => scope.slots.inject('shell.overlay', () => scope.slots.register({
+            name: 'shell.overlay',
+            id: 'ebbing-context-preset-sync-intro',
+            order: 95,
+          }, PresetSyncIntro)), 'ebbing-context: preset sync intro')
 
           function SettingsPage() {
             const [snap, setSnap] = useState(() => formController.getSnapshot())
