@@ -19,9 +19,9 @@
 
 ---
 
-## 状态（0.2.26 候选，未发布）
+## 状态（0.2.26 已发布）
 
-代码完整，测试全绿（`blocks` 139 / `callfold` 25 / `client` 31 / `client-render` 54 / `compress` 42 / `compress-e2e` 122 / `config` 28 / `imageprice` 19 / `log` 7 / `map` 61 / `mode` 24 / `preset-sync` 20 / `prestep` 125 / `scope` 7 / `state` 41 / `usage` 8，共 753 项）。**当前是 0.2.26 候选（未发布）**：新增可选 `presetSync`、首次安装中英弹窗、事务外调度器与重试；0.2.25 的发布内容不含这些。0.2.25 是线上版；本机仍装 0.2.20、宿主 0.2.2-rc.5。完整版本史见仓库 `CHANGELOG.md`。
+代码完整，测试全绿（`blocks` 139 / `callfold` 25 / `client` 31 / `client-render` 54 / `compress` 42 / `compress-e2e` 122 / `config` 28 / `imageprice` 19 / `log` 7 / `map` 61 / `mode` 24 / `preset-sync` 20 / `prestep` 125 / `scope` 7 / `state` 41 / `usage` 8，共 753 项）。**0.2.26 已发布（2026-12-09）**：新增可选 `presetSync`、首次安装中英弹窗、事务外调度器与重试。0.2.26 是线上版；本机仍装 0.2.20、宿主 0.2.2-rc.5。完整版本史见仓库 `CHANGELOG.md`。
 
 真机上碰到过、已经修掉的三个问题：
 
@@ -31,7 +31,7 @@
 
 装的时候建议：先备份 profile；装完看插件卡片是否「运行中」；确认 `context_map` / `compress` / `/context-status` 都在；先拿新会话试，别拿长会话试。
 
-目标宿主：**DSH 0.2.1-rc.3 ~ 0.2.3-alpha.4（0.2.25 线上版本的上限；0.2.22 版本只到 0.2.3-alpha.2，0.2.21 及更早只到 0.2.2-rc.5）**。本机宿主仍 0.2.2-rc.5，插件已装 0.2.20；alpha.4 起 `Session` 接口不再声明 `log`（实现里的 `log` 本就是 TS private，随实现搬到 `dsh-session-store`），插件改走 `snapshotEvents()` 兜底；`ctx.emit`/`Session.create` 未使用，ToolDefinition 的 `environment` 是可选字段；C1–C4 仍需真机。**0.2.25 的零痕迹闸门在 rc.4/rc.5 走 `when`、alpha.4 走 `restrict`；alpha.4 分支无真机。** §5.3 四项受控冒烟仍待逐项留证。宿主再出新版后要先核对再升插件，否则会被兼容性闸门拒绝安装（`0.2.3` 正式版及更新版本算新版，会被拒；`0.2.2`/`0.2.2-rc.6` 仍落在带 prerelease 的区间内，会被放行）。
+目标宿主：**DSH 0.2.1-rc.3 ~ 0.2.3-alpha.4（0.2.26 线上版本的上限；0.2.22 版本只到 0.2.3-alpha.2，0.2.21 及更早只到 0.2.2-rc.5）**。本机宿主仍 0.2.2-rc.5，插件已装 0.2.20；alpha.4 起 `Session` 接口不再声明 `log`（实现里的 `log` 本就是 TS private，随实现搬到 `dsh-session-store`），插件改走 `snapshotEvents()` 兜底；`ctx.emit`/`Session.create` 未使用，ToolDefinition 的 `environment` 是可选字段；C1–C4 仍需真机。**0.2.26 的零痕迹闸门在 rc.4/rc.5 走 `when`、alpha.4 走 `restrict`；alpha.4 分支无真机。** §5.3 四项受控冒烟仍待逐项留证。宿主再出新版后要先核对再升插件，否则会被兼容性闸门拒绝安装（`0.2.3` 正式版及更新版本算新版，会被拒；`0.2.2`/`0.2.2-rc.6` 仍落在带 prerelease 的区间内，会被放行）。
 
 ---
 
@@ -50,7 +50,7 @@
 
 ## 安装
 
-**npm 已上架（0.2.25）**：`dsh plugin add dsh-ebbing-context`，或 `npm i -g dsh-ebbing-context` 后从源码目录安装。下面三种方式都可用。
+**npm 已上架（0.2.26）**：`dsh plugin add dsh-ebbing-context`，或 `npm i -g dsh-ebbing-context` 后从源码目录安装。下面三种方式都可用。
 
 **方式零（npm）**
 
