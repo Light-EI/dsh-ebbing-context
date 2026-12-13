@@ -10,7 +10,7 @@ import { DEFAULTS, NAME, validateConfig, migrateConfig } from './lib/config.js'
 import { renderMap } from './lib/map.js'
 import { estimateTokens } from './lib/tokens.js'
 import { issue, forget } from './lib/license.js'
-import { openCompaction, readZones, zoneOrderFault, worthCompressing, keepTurnsState, eventLogOf } from './lib/blocks.js'
+import { openCompaction, readZones, zoneOrderFault, worthCompressing, keepTurnsState, eventLogOf, projectionValueOf } from './lib/blocks.js'
 import { runCompress } from './lib/compress.js'
 import { userMessage } from './lib/messages.js'
 import { rememberFold, forgetFold, foldCallRecordEx, callNodeOf, FOLD_KIND } from './lib/callfold.js'
@@ -134,6 +134,8 @@ const OUR_KINDS = new Set([NOTICE_KIND, MARKER_KIND, FOLD_KIND])
 // 宿主的注入类型会继续长，枚举补不完；未知 kind 现在一律不算用户。
 // 没有 source 的消息仍按用户处理：老宿主/测试桩可能没有 source，不能把真用户漏掉。
 const USER_KINDS = new Set(['user', 'user-question-reply', 'schedule'])
+// 0.3.0 chat preset 在含真人消息的步追加的 `latest-reminder` 是 user-role 来源，但不是人的指令；
+// 不要把它加进 USER_KINDS，否则叫醒轮会被误降成 plain。真实用户消息仍是 `user`。
 // 折叠注/超窗提示/读表失败提示带这行通用哨兵；提醒用下面的 REMINDER_HEADER。
 // 轮次标记只按 source.kind（MARKER_KIND）认领，正文不写哨兵。
 // kind 是借来的展示身份，正文里的身份标记才是真身份。
@@ -260,7 +262,12 @@ export function apply(ctx, rawConfig = {}) {
         }
         return
       }
-      const controller = createPresetSync({ editor: scope.configEditor, log })
+      const profileContext = typeof ctx.get === 'function' ? ctx.get('profileContext') : undefined
+      const controller = createPresetSync({
+        editor: scope.configEditor,
+        log,
+        home: profileContext && typeof profileContext.home === 'string' ? profileContext.home : undefined,
+      })
       const generation = ++presetSyncGeneration
       presetSync = controller
       presetSyncUnavailableLogged = false
@@ -1701,7 +1708,7 @@ function noticeText(ctx, config, record, count, log) {
     const z = zoneOver[key]
     parts.push(`${key.toUpperCase()} 区已超设计容量（${fmt(z.used)}/${fmt(z.limit)} token）。`)
   }
-  if (anyZone) parts.push('要压超限的那一层，就连比它浅、还能压的层一起给；某层不足 2 块时压不动，只能靠更浅的层往上顶。')
+  if (anyZone) parts.push('要压超限的那一层，就连比它浅、还能压的层一起给；L1/L2 不足 2 块时压不动，只能靠更浅的层往上顶。')
 
   // 位置随提醒一起给：省掉模型单独调一次 context_map 的往返。
   // 这里给**完整地图**（块表 + 须知 + 占用），不给紧凑版：
@@ -1864,8 +1871,8 @@ function compressTool(ctx, config, log, foldQueues, reminded, modeGate) {
       '摘要正文由你写在 summary 里。四个键各压一层、产物进上一层：' +
       'l0 的产物是 L1 块，l1 的产物是 L2 块，l2 的产物是 L3 块（落在 L3 区尾部，旧 L3 块原样不动），l3 把整个 L3 区压成一块（唯一不写 to 的键）。' +
       '压缩是自下往上长的：哪一层还是空的，就不能压它上面那一层。' +
-      '压哪个键，就必须同批把比它浅、且还能压的层一起压掉，只动深层会整批被拒（某层不足 2 块、或只剩被保护的最后几轮时不用给）。' +
-      '每一层的 to 只写一个锚点：写最小的号 = 只压最老的一段；写最大的号 = 一次把可压段整段压掉（可压段只是"已结束、不在保护圈"，不代表里面的事都做完了），通常不是默认选择——要压就压已经完成的部分，压到第一个还没收尾的轮次之前就停。' +
+      '压哪个键，就必须同批把比它浅、且还能压的层一起压掉，只动深层会整批被拒（L1/L2 不足 2 块、或只剩被保护的最后几轮时不用给）。' +
+      '每一层的 to 只写一个锚点：写最小的号 = 只压最老的一段；写最大的号 = 一次把可压段整段压掉（可压段只是"已结束、不在保护范围"，不代表里面的事都做完了），通常不是默认选择——要压就压已经完成的部分，压到第一个还没收尾的轮次之前就停。' +
       '别压还没做完的轮次：那一轮里的事还在进行（目标还没收尾、todo 没打完、还在验证、等你拍板）就先留着——压掉之后你只剩自己写的那段摘要。' +
       '填表按时间线顺序，最老的一层先写：l3 → l2 → l1 → l0。l0 的 to 写 T 号，l1/l2 写序号，l3 不写 to。' +
       '一次调用可以给多个键，一起给只断一次前缀缓存，所以攒够了一次压。' +
@@ -2202,7 +2209,7 @@ function windowOf(ctx, session) {
     }
   } catch {}
   try {
-    const s = ctx.sessionProjections?.stateOf?.(session, 'contextPressure')
+    const s = projectionValueOf(ctx, session, 'contextPressure')
     if (s && typeof s.contextWindow === 'number' && s.contextWindow > 0) return s.contextWindow
   } catch {}
   return null
@@ -2217,7 +2224,7 @@ function usedOf(ctx, session) {
     }
   } catch {}
   try {
-    const s = ctx.sessionProjections?.stateOf?.(session, 'contextPressure')
+    const s = projectionValueOf(ctx, session, 'contextPressure')
     if (s && typeof s.projectedTokens === 'number') return s.projectedTokens
     if (s && typeof s.pressureTokens === 'number') return s.pressureTokens
   } catch {}

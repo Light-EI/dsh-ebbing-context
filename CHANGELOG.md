@@ -1,3 +1,33 @@
+# 0.2.28 — 适配 DSH 0.3.0-rc.1、chat 预设与 presetSync 安全护栏
+
+## 兼容性
+
+- **兼容上限**：DSH `0.3.0-rc.1`（`>=0.2.1-rc.3 <=0.3.0-rc.1`）。0.3.0 正式版及更新版本会被兼容性闸门拒绝；升级宿主前先核对并更新插件上限。
+- `0.3.0-rc.1` 相对 `0.3.0-alpha.1` 只有 21 个提交；EC 消费的 tools/session/system-prompt/agent/agent-loop/session-projection/config-editor/tool-result-pruner/commands 核心源码目录全等，**rc.1 核对本身没有新增运行时适配**。
+- rc.1 桌面版自带 Electron 44.11.5（内置 Node 24.22.3），满足其 `^24.22.3 || >=26.13.1` 引擎门槛；PATH 上的 Node 不是 DSH 插件运行时。rc.1 尚未真机冒烟，本版只到源码级/夹具级适配。
+
+## 宿主适配
+
+- **投影读口**：优先 `getProjections(session, keys)`，旧宿主回退 `snapshot`，再回退 `stateOf`；正常路径仍先走 `tokenMeter`。
+- **工具定义**：工具 `output.schema` / `output.render` / `execute` 形状继续钉住；新增返回值形状测试，覆盖成功与拒绝路径。
+- **零痕迹**：`tools.register(def, { when })` 与 `agent.ctx.tools.restrict` 两条路径不变；不支持会话继续隐藏两个工具、清空提示段、所有写路径 no-op。
+
+## 预设
+
+- **0.3.0 的五个官方 Web 预设**：标准、聊天、创造、PTC、极简。聊天是官方预设，与 PTC/极简同级；它使用 `persona.complete`，EC 判定为 `prompt-suppressed`，对模型零痕迹。
+- **自定义预设**：不看名字，按能力判断——native 工具根、非 complete persona、EC 未被 restrict、会话搜索可用，四条都满足才参与。
+
+## `presetSync`
+
+- **home patch 安全护栏**：检测到 `<DSH_HOME>/cordis.patch.yml` 提到目标 preset 行、或读不出这份 home patch 时，`sync()` / `restore()` 直接跳过，不写 profile、不还原、不删 prior；`profileContext.home` 缺失时保持旧行为但记一次 `preset-sync-home-unknown`。
+- 因此 home patch 存在时关闭开关也不会自动还原；需先处理 home patch 或手动删这两个 profile 覆盖行。
+- 检测是文本子串级，偏保守（注释命中也会跳过），也可能漏掉 YAML 转义、锚点或 `include` 间接引入。
+
+## 文档与测试
+
+- 中英 README 补齐 chat 预设、rc.1 兼容、presetSync home patch 护栏与卸载还原说明。
+- 测试 16 个文件 / 767 项；`check-docs` 全绿。
+
 # 0.2.26 — 可选的预设自动压缩关闭与首次安装说明
 
 ## 兼容性

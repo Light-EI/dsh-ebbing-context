@@ -936,7 +936,7 @@ async function case20() {
   // currentTurn = 6、keepTurns = 2 → 名额上限 T3；但第 3 轮是空轮，可写的 to 是 T2。
   const cfg = { ...config, keepTurns: 2 }
   const result = await runCompress(ctx, agent, { l0: { title: '越界', summary: W(120, '压'), to: 'T4' } }, cfg, logger.fn)
-  check('20a · 越过保护圈的轮号被拒', !!(result && result.ok === false), show(result && result.ok))
+  check('20a · 越过保护范围的轮号被拒', !!(result && result.ok === false), show(result && result.ok))
   check('20b · 拒因说清「最多压到 T2」（可写的 to，不是名额上限 T3）', /最多压到 T2/.test(String(result && result.reason)), result && result.reason)
   check('20c · 拒因不再劝「把 keepTurns 调小 / 等轮次多了再压」',
     !/把 keepTurns 调小/.test(String(result && result.reason)) && !/等轮次多了再压/.test(String(result && result.reason)),
@@ -1167,7 +1167,7 @@ async function case28() {
   issueLicense(ctx, session, agent, logger.fn)
   const args = { l0: { title: '第一阶段', summary: W(120, '压'), to: 'T1' } }
   const denied = await runCompress(ctx, agent, args, { ...config, keepTurns: 2 }, logger.fn)
-  check('28a · keepTurns=2 时 T1 仍在保护圈，拒压', denied.ok === false && /keepTurns=2/.test(denied.reason), show(denied.reason))
+  check('28a · keepTurns=2 时 T1 仍在保护范围，拒压', denied.ok === false && /keepTurns=2/.test(denied.reason), show(denied.reason))
   const allowed = await runCompress(ctx, agent, args, { ...config, keepTurns: 0 }, logger.fn)
   check('28b · 同一区间 keepTurns=0 时可压', allowed.ok === true, show(allowed.reason))
 }
@@ -1192,7 +1192,7 @@ async function toolCtx(session, used) {
     section() { return () => {} },
   }
   ctx.tools = {
-    register: (tool) => (registered.push(tool), () => {}),
+    resolve() {}, register: (tool) => (registered.push(tool), () => {}),
     get: (name) => (name === 'session_event_read' || name === 'session_event_search' ? {} : undefined),
   }
   ctx.on = (event, handler) => { handlers.set(event, handler); return () => {} }
@@ -1212,6 +1212,15 @@ async function toolCtx(session, used) {
   return registered
 }
 
+function canonical(tool, value, label) {
+  const schema = tool.output && tool.output.schema
+  check(`${label} · 返回值符合 canonical output.schema`,
+    value !== null && typeof value === 'object' &&
+      typeof value.text === 'string' &&
+      schema && schema.properties && Object.keys(value).every((key) => Object.prototype.hasOwnProperty.call(schema.properties, key)),
+    show(value))
+}
+
 async function case29() {
   const agent = { id: 'e2e-tool-29' }
   const exec = { agent, callId: 'call-29' }
@@ -1221,8 +1230,10 @@ async function case29() {
   const mapAbove = toolsAbove.find((t) => t.name === 'context_map')
   const compressAbove = toolsAbove.find((t) => t.name === 'compress')
   const mapOut = await mapAbove.execute({}, exec)
+  canonical(mapAbove, mapOut, '29a1')
   check('29a · 工具 wrapper 的 context_map 可用（发许可证）', typeof mapOut.text === 'string' && /可压位置/.test(mapOut.text), mapOut.text)
   const outAbove = await compressAbove.execute({ l0: { title: '工具 wrapper', summary: W(120, '压'), to: 'T1' } }, exec)
+  canonical(compressAbove, outAbove, '29b1')
   check('29b · 达到总长线时 wrapper 按 keepTurns=0 放行 T1', !/没能压缩/.test(outAbove.text), outAbove.text.slice(0, 300))
   // 接线级：plain（没有叫醒状态的用户轮自行压缩）必须落到 CONTINUE。
   // 把 continueLine 改回旧的 `subagent || lineInlineTurn === turn`，这条会红（回归修复）。
@@ -1237,6 +1248,7 @@ async function case29() {
   const compressBelow = toolsBelow.find((t) => t.name === 'compress')
   await mapBelow.execute({}, exec)
   const outBelow = await compressBelow.execute({ l0: { title: '工具 wrapper', summary: W(120, '压'), to: 'T1' } }, exec)
+  canonical(compressBelow, outBelow, '29d1')
   check('29d · 未到总长线时 wrapper 仍传 keepTurns=2，T1 被拒', /没能压缩/.test(outBelow.text) && /keepTurns=2/.test(outBelow.text), outBelow.text.slice(0, 300))
 }
 async function case30() {

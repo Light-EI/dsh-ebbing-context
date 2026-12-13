@@ -103,7 +103,8 @@ await check('PTC：工具只有 run_code 时判 ptc-presentation，工具隐藏�
   assert.match(modeReasonText(mode.reason), /PTC/)
 })
 
-await check('complete persona：EC 段被拿掉时判 prompt-suppressed', async () => {
+await check('chat 官方 preset 的 complete persona：EC 段被拿掉时判 prompt-suppressed', async () => {
+  // chat.patch.yml 的 persona.complete=true；用同一形状钉住第五个官方 preset 的零痕迹路径。
   const assemble = makePrompt(() => ({ tools: EC_TOOLS, sections: [{ name: 'minimal' }] }))
   const ctx = makeCtx({ tools: { resolve() {}, register() {} }, prompt: assemble })
   const gate = createModeGate({ ctx, config: cfg(), log: () => {} })
@@ -209,6 +210,23 @@ await check('工具表里既没有 EC 工具也没有 run_code：判 tools-missi
   const mode = await gate.ensure(agent)
   assert.equal(mode.works, false)
   assert.equal(mode.reason, 'tools-missing')
+})
+
+await check('既无 when 也无 restrict：零痕迹 fail-closed 为 host-hide-unavailable', async () => {
+  const assemble = makePrompt(() => ({ tools: EC_TOOLS, sections: EC_SECTIONS }))
+  // 0.4/0.5 若再改注册面、既没有 when 也没有 scoped restrict，不能把
+  // “工具仍可见但 execute 再拒”当成零痕迹。
+  const ctx = makeCtx({ tools: { register() {} }, prompt: assemble })
+  const gate = createModeGate({ ctx, config: cfg(), log: () => {} })
+  const agent = makeAgent('no-hide')
+
+  const mode = await gate.ensure(agent)
+  assert.equal(mode.works, false)
+  assert.equal(mode.reason, 'host-hide-unavailable')
+  assert.equal(gate.works(agent), false)
+  assert.equal(gate.promptText({ agent }, () => 'PROMPT'), '', '不可用会话不能留提示段')
+  assert.equal(gate.blocked(agent), 'host-hide-unavailable', 'execute 兜底要给出同一原因')
+  assert.equal(gate.toolOptions(), undefined, '没有 when 就不能走按步可见性')
 })
 
 await check('alpha.4 legacy：先 restrict，变更后 lift + 重探，提示随 works 返回', async () => {

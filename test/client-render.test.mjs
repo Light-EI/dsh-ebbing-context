@@ -17,6 +17,7 @@ const fakeReact = {
     return typeof off === 'function' ? off : undefined
   },
   useMemo: (fn) => fn(),
+  useRef: () => ({ current: null }),
 }
 globalThis.window = {
   __ModuleLoader__: {
@@ -184,9 +185,9 @@ check('中文详情按钮', zh.page.includes('详情'))
 check('中文环境不出现英文标题/标签（使用注意里的产品名除外）',
   !zh.page.replace('Ebbing Context 使用注意：', '').includes('Ebbing Context') && !zh.page.includes('L1 share'))
 check('中文使用注意说明选项默认关闭', zh.page.includes('默认关闭') && zh.page.includes('关闭标准/创造模式的原生自动压缩'))
-check('中文使用注意说明开启后的覆盖行为', zh.page.includes('手改会在启动或预设重新加载时被覆盖'))
+check('中文使用注意说明开启后的覆盖行为', zh.page.includes('所有手改（包括 auto 以外的字段）会在启动'))
 check('中文使用注意按基础组件解释不工作条件',
-  zh.page.includes('基础组件') && zh.page.includes('PTC、极简'))
+  zh.page.includes('基础组件') && zh.page.includes('PTC、极简、聊天模式'))
 check('中文字段有 presetSync', zh.page.includes('关闭标准/创造模式的原生自动压缩'))
 check('中文环境不出现英文按钮', !zh.page.includes('Discard changes') && !zh.page.includes('Details'))
 
@@ -198,7 +199,7 @@ check('英文分组', en.page.includes('Quota') && en.page.includes('Behavior'))
 check('英文使用注意说明选项默认关闭', en.page.includes('off by default') && en.page.includes('Disable native auto-compaction in Standard/Creator'))
 check('英文使用注意说明开启后的覆盖行为', en.page.includes('overwritten at startup or when the presets are reloaded'))
 check('英文使用注意按基础组件解释不工作条件',
-  en.page.includes('DSH base components') && en.page.includes('PTC, Minimal'))
+  en.page.includes('DSH base components') && en.page.includes('PTC, Chat, Minimal'))
 check('英文字段有 presetSync', en.page.includes('Disable native auto-compaction in Standard/Creator'))
 check('英文按钮', en.page.includes('Save') && en.page.includes('Discard changes'))
 check('英文详情按钮', en.page.includes('Details'))
@@ -207,7 +208,7 @@ check('英文环境不出现中文按钮', !en.page.includes('放弃修改'))
 
 // —— 首次安装提示：只在 presetSync 未开启时出现，且中英各一份 ——
 check('中文首次安装提示', zh.overlayPage.includes('Ebbing Context 已安装并启用')
-  && zh.overlayPage.includes('开关默认关闭') && zh.overlayPage.includes('手改会在启动或预设重新加载时被覆盖'))
+  && zh.overlayPage.includes('开关默认关闭') && zh.overlayPage.includes('所有手改（包括 auto 以外的字段）会在启动'))
 check('英文首次安装提示', en.overlayPage.includes('Ebbing Context is installed and enabled')
   && en.overlayPage.includes('Switch off by default') && en.overlayPage.includes('overwritten at startup or when the presets are reloaded'))
 check('已开启 presetSync 时不弹首次安装提示', introOn.overlayPage === '')

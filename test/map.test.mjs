@@ -156,7 +156,7 @@ check('可压位置里不出现「前 N 块」这种没算好的占位说法', !
 check('l1/l2 可压时直接写真实区间或「一段」', /l1\s+压 L1 区最老的(\s+\d+–\d+ 块|一段)/.test(text) && /l2\s+压 L2 区最老的(\s+\d+–\d+ 块|一段)/.test(text), text.slice(0, 700))
 
 // 缺轮必须在地图上说出来：否则模型只看到「最多压到 T1」却不知道为什么，
-// 会以为插件坏了（user m20995 的裁定：准确保上限，但要让模型知道原因）。
+// 会以为插件坏了（设计约束：准确保上限，但要让模型知道原因）。
 const gapCtx = {
   sessions: { get: () => session },
   get: (name) => (name === 'sessionProjections'
@@ -432,9 +432,24 @@ check('这句提示只许出现一次（曾因两处拼接写成两遍）', (orp
       : null),
   }
   const autoCfg = { ...config, keepTurns: 2 }
-  const underText = renderMap(autoCtx, agent, autoCfg, { used: 10000, ratio: 10000 / 92000, budget: 92000 }).text
-  check('占用未到总长线：仍按配置 keepTurns=2 保护最近两轮',
-    /暂不可用：keepTurns=2/.test(underText) && !/可写 to 的轮号/.test(underText), underText.split('\n').filter((l) => /^l0/.test(l)).join('\n'))
+  const underUsage = { used: 10000, ratio: 10000 / 92000, budget: 92000 }
+  const underText = renderMap(autoCtx, agent, autoCfg, underUsage).text
+  // 正常有可压区间时走 kept 分支；五类场景共用同一条 l0 行，都要说“受保护”。
+  const wideCtx = {
+    ...autoCtx,
+    get: (name) => (name === 'sessionProjections'
+      ? { stateOf: () => ({ turns: [1, 2, 3, 4, 5].map((turn) => ({ turn, seq: turn * 10 })) }) }
+      : null),
+  }
+  const sceneTexts = ['root-wake', 'root-line', 'sub-line', 'sub-start', 'plain'].map((scene) =>
+    renderMap(wideCtx, agent, autoCfg, underUsage, scene.startsWith('sub'), null, scene).text)
+  check('五类场景的可压分支都写“最后 2 轮受保护，不在可选范围内”；全保住分支保持原句',
+    sceneTexts.every((t) => /可写 to 的轮号：T1/.test(t) &&
+      /最后 2 轮受保护，不在可选范围内/.test(t) && !/最后 2 轮要留着/.test(t)) &&
+      /暂不可用：keepTurns=2/.test(underText) && !/最后 2 轮受保护/.test(underText) &&
+      /保护范围前移/.test(underText) && !/保护圈/.test(underText),
+    sceneTexts.map((t) => t.split('\n').filter((l) => /^l0/.test(l)).join('\n')).join(' ⏎ ') +
+      ' ⏎ [under] ' + underText.split('\n').filter((l) => /^l0/.test(l)).join('\n'))
   const overText = renderMap(autoCtx, agent, autoCfg, { used: 93000, ratio: 93000 / 92000, budget: 92000 }).text
   check('占用达到总长线：地图说明 keepTurns 临时按 0 生效',
     /keepTurns 本步按 0 生效/.test(overText) && /已达到总长线 75%/.test(overText) && /配置是 2/.test(overText), overText.slice(0, 900))

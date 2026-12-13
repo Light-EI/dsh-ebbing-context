@@ -137,8 +137,8 @@ check('to 写成数字时拒绝并解释字符串写法', numTo.ok === false && 
 // 参数说明每轮都发，里面若写死一个示例轮号，比拒绝文案更容易被模型照抄（2026-11-09 用户追问后的收紧）。
 const schemaSrc = readFileSync(new URL('../index.js', import.meta.url), 'utf8')
 check('compress 的 to 参数说明不写死示例轮号、且要求只抄一个号', !schemaSrc.includes('如 T19') && schemaSrc.includes('地图「可压位置」里抄一个 T 号') && schemaSrc.includes('不能写成区间'))
-// 用户裁定（2026-11-09）：可压段 = 已结束、不在保护圈，不等于里面的工作做完了；写最大号前要说清这层区别。
-check('compress 描述说明可压段不等于已完成', schemaSrc.includes('可压段只是"已结束、不在保护圈"') && schemaSrc.includes('不代表里面的事都做完了'))
+// 用户裁定（2026-11-09）：可压段 = 已结束、不在保护范围，不等于里面的工作做完了；写最大号前要说清这层区别。
+check('compress 描述说明可压段不等于已完成', schemaSrc.includes('可压段只是"已结束、不在保护范围"') && schemaSrc.includes('不代表里面的事都做完了') && schemaSrc.includes('L1/L2 不足 2 块') && !schemaSrc.includes('某层不足 2 块'))
 
 // 参数不是对象时的形状示例同样不能写死一个可被照抄的轮号。
 const shapeHint = checkShape(null)

@@ -8,7 +8,7 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { useState, useEffect, useMemo } = React
+    const { useState, useEffect, useMemo, useRef } = React
 
     const TEXT = {
       zh: {
@@ -34,9 +34,9 @@ window.__ModuleLoader__.load({
         // 放在页面最上方、不折叠——它比任何一个配置项都更容易把人坑到。
         // 不写死"改哪个文件"（配置入口随安装方式与预设而变），但要说清"关的是什么"，
         // 并直接给一句可以复制给助手/模型的话——用户不必自己去找配置文件。
-        note: `Ebbing Context 使用注意：「关闭标准/创造模式的原生自动压缩」默认关闭，本插件默认不改宿主配置。开启后，本插件启动或预设重新加载时会按 DSH 官方配置重建这两个预设，只额外关闭自动压缩（compaction-basic.auto）；你对这两个预设的手改会在启动或预设重新加载时被覆盖。自定义预设不受影响。
+        note: `Ebbing Context 使用注意：「关闭标准/创造模式的原生自动压缩」默认关闭，本插件默认不改宿主配置。开启后，本插件启动或预设重新加载时会按 DSH 官方配置重建这两个预设，只额外关闭自动压缩（compaction-basic.auto）；你对这两个预设的所有手改（包括 auto 以外的字段）会在启动或预设重新加载时被覆盖。自定义预设不受影响；只写这两个 preset 行，不碰其它 profile 行（例如 llm-*、顶层的 skill-filesystem）。如果目标行被全局 home 配置覆盖（高级用法），本功能不支持；检测到会直接跳过，不会写全局；此时关闭开关也不会自动还原，需先处理 home patch。开启前先确认，否则不要开。
 
-本插件依赖 DSH 的基础组件（工具注册面、系统提示组装、会话读回）才能工作。PTC、极简，以及没有开启这些基础组件的自定义预设，本插件不会工作；这些预设不要关闭原生自动压缩。关闭开关、停用或卸载本插件时，恢复开启本功能前这两个预设的配置：原来没有覆盖时回到官方预设，原来已有覆盖时恢复原覆盖；开启期间的手改也会被这次还原覆盖。直接删除插件目录或离线卸载时没有机会执行，需要手动改回。`,
+本插件依赖 DSH 的基础组件（工具注册面、系统提示组装、会话读回）才能工作。PTC、极简、聊天模式，以及没有开启这些基础组件的自定义预设，本插件不会工作；这些预设不要关闭原生自动压缩。关闭开关、停用或卸载本插件时，恢复开启本功能前这两个预设的配置：原来没有覆盖时回到官方预设，原来已有覆盖时恢复原覆盖；开启期间的手改也会被这次还原覆盖。直接删除插件目录或离线卸载时没有机会执行，需要手动改回。`,
       },
       en: {
         title: 'Ebbing Context',
@@ -55,9 +55,9 @@ window.__ModuleLoader__.load({
         refused: 'The host rejected this save, so nothing was applied. A value may be out of the allowed range, or this field may not be settable this way.',
         failed: 'Save failed: ',
         invalid: 'These values were not submitted: ',
-        note: `Ebbing Context note: "Disable native auto-compaction in Standard/Creator" is off by default; this plugin does not change host configuration unless you enable it. When on, it rebuilds the Standard and Creator presets from the current DSH official configuration and only additionally turns off auto-compaction (compaction-basic.auto); your edits to those two presets are overwritten at startup or when the presets are reloaded. Custom presets are unaffected.
+        note: `Ebbing Context note: "Disable native auto-compaction in Standard/Creator" is off by default; this plugin does not change host configuration unless you enable it. When on, it rebuilds the Standard and Creator presets from the current DSH official configuration and only additionally turns off auto-compaction (compaction-basic.auto); all your edits to those two presets (including fields other than auto) are overwritten at startup or when the presets are reloaded. Custom presets are unaffected; only those two preset rows are written, and other profile rows (for example llm-* or the top-level skill-filesystem) are not touched. If the target row is overridden by a global home patch (advanced setup), this feature is unsupported; when detected it skips without writing globally; while the home patch is present, turning the option off does not restore either—handle the home patch first. Confirm before enabling.
 
-This plugin needs DSH base components (tool registry, system-prompt assembly, session read-back) to work. It does not work in PTC, Minimal, or custom presets that do not enable those components; do not turn off native auto-compaction in those presets. Turning the option off, disabling, or uninstalling this plugin through DSH restores the configuration these two presets had before this feature was enabled: if there was no override, they return to the official presets; if there was an override, that override is restored; edits made while it was on are also rolled back by this restore. Deleting the plugin directory or uninstalling offline gives it no chance to restore, so you must revert manually.`,
+This plugin needs DSH base components (tool registry, system-prompt assembly, session read-back) to work. It does not work in PTC, Chat, Minimal, or custom presets that do not enable those components; do not turn off native auto-compaction in those presets. Turning the option off, disabling, or uninstalling this plugin through DSH restores the configuration these two presets had before this feature was enabled: if there was no override, they return to the official presets; if there was an override, that override is restored; edits made while it was on are also rolled back by this restore. Deleting the plugin directory or uninstalling offline gives it no chance to restore, so you must revert manually.`,
       },
     }
 
@@ -69,13 +69,13 @@ This plugin needs DSH base components (tool registry, system-prompt assembly, se
         subtitle: '有一个可选设置，是否开启由你决定。',
         optionName: '关闭标准/创造模式的原生自动压缩',
         optionTag: '开关默认关闭',
-        optionDesc: '为「标准」「创造」两个预设关掉 DSH 自带的自动压缩，避免它把分层摘要拍平。需要宿主提供 configEditor；没有时不会写入。运行中安装/重载本插件后，presetSync 需重启 DSH 才生效。',
+        optionDesc: '为「标准」「创造」两个预设关掉 DSH 自带的自动压缩，避免它把分层摘要拍平。需要宿主提供 configEditor；没有时不会写入。如果目标行被全局 home 配置覆盖（高级用法），本功能不支持；检测到会直接跳过，不会写全局；此时关闭开关也不会自动还原，需先处理 home patch。开启前先确认。运行中安装/重载本插件后，presetSync 需重启 DSH 才生效。',
         items: [
           { lead: '默认关闭：', text: '安装插件不会改动 DSH 配置，只有你手动开启才会生效。' },
           {
             lead: '开启会覆盖手改：',
             text: '开启后，插件按 DSH 官方配置重建「标准」「创造」两个预设，只关掉它们的自动压缩；',
-            emphasis: '你对这两个预设的手改会在启动或预设重新加载时被覆盖。',
+            emphasis: '你对这两个预设的所有手改（包括 auto 以外的字段）会在启动或预设重新加载时被覆盖。',
           },
           {
             lead: '关闭会还原：',
@@ -92,13 +92,13 @@ This plugin needs DSH base components (tool registry, system-prompt assembly, se
         subtitle: 'There is one optional setting; it is up to you whether to turn it on.',
         optionName: 'Disable native auto-compaction in Standard/Creator',
         optionTag: 'Switch off by default',
-        optionDesc: "Turns off DSH's built-in auto-compaction for the Standard and Creator presets, so it cannot flatten your layered summaries. Requires host configEditor; without it nothing is written. After installing/reloading the plugin at runtime, restart DSH before presetSync can take effect.",
+        optionDesc: "Turns off DSH's built-in auto-compaction for the Standard and Creator presets, so it cannot flatten your layered summaries. Requires host configEditor; without it nothing is written. If the target row is overridden by a global home patch (advanced setup), this feature is unsupported; when detected it skips without writing globally; while the home patch is present, turning the option off does not restore either—handle the home patch first. Confirm before enabling. After installing/reloading the plugin at runtime, restart DSH before presetSync can take effect.",
         items: [
           { lead: 'Off by default: ', text: 'installing the plugin does not change any DSH configuration; it takes effect only if you turn it on.' },
           {
             lead: 'Turning it on overwrites your edits: ',
             text: 'the plugin rebuilds the Standard and Creator presets from the official DSH configuration and only turns off their auto-compaction; ',
-            emphasis: 'any edits you made to those two presets are overwritten at startup or when the presets are reloaded.',
+            emphasis: 'all edits you made to those two presets (including fields other than auto) are overwritten at startup or when the presets are reloaded.',
           },
           {
             lead: 'Turning it off restores: ',
@@ -222,8 +222,8 @@ This plugin needs DSH base components (tool registry, system-prompt assembly, se
       },
       {
         group: '行为', groupEn: 'Behavior', label: '关闭标准/创造模式的原生自动压缩', labelEn: 'Disable native auto-compaction in Standard/Creator', path: ['presetSync'], kind: 'boolean',
-        detail: '默认关闭。开启后，本插件会在启动或预设重新加载时按 DSH 官方配置重建「标准」和「创造」两个预设，只额外关闭它们的自动压缩（compaction-basic.auto）；这会覆盖你对这两个预设的手改。自定义预设不受影响。关闭开关、停用或卸载本插件时恢复开启本功能前这两个预设的配置：原来没有覆盖时回到官方预设，原来已有覆盖时恢复原覆盖；开启期间的手改也会被这次还原覆盖。直接删除插件目录或离线卸载不会执行还原。需要宿主提供 configEditor；没有时不会写入。运行中安装/重载本插件后，presetSync 需重启 DSH 才生效。',
-        detailEn: 'Off by default. When on, the plugin rebuilds the Standard and Creator presets from the current DSH official configuration at startup or when the presets are reloaded and only additionally turns off their auto-compaction (compaction-basic.auto); this overwrites your edits to those two presets. Custom presets are unaffected. Turning the option off, disabling, or uninstalling through DSH restores the configuration these two presets had before this feature was enabled: if there was no override, they return to the official presets; if there was an override, that override is restored; edits made while it was on are also rolled back by this restore. Deleting the plugin directory or uninstalling offline cannot run the restore. Requires the host configEditor; without it, nothing is written. After installing/reloading the plugin at runtime, restart DSH before presetSync can take effect.',
+        detail: '默认关闭。开启后，本插件会在启动或预设重新加载时按 DSH 官方配置重建「标准」和「创造」两个预设，只额外关闭它们的自动压缩（compaction-basic.auto）；这会覆盖你对这两个预设的所有手改（包括 auto 以外的字段）。自定义预设不受影响；只写这两个 preset 行，不碰其它 profile 行（例如 llm-*、顶层的 skill-filesystem）。如果目标行被全局 home 配置覆盖（高级用法），本功能不支持；检测到会直接跳过，不会写全局；此时关闭开关也不会自动还原，需先处理 home patch。开启前先确认，否则不要开。关闭开关、停用或卸载本插件时恢复开启本功能前这两个预设的配置：原来没有覆盖时回到官方预设，原来已有覆盖时恢复原覆盖；开启期间的手改也会被这次还原覆盖。直接删除插件目录或离线卸载不会执行还原。需要宿主提供 configEditor；没有时不会写入。运行中安装/重载本插件后，presetSync 需重启 DSH 才生效。',
+        detailEn: 'Off by default. When on, the plugin rebuilds the Standard and Creator presets from the current DSH official configuration at startup or when the presets are reloaded and only additionally turns off their auto-compaction (compaction-basic.auto); this overwrites all your edits to those two presets (including fields other than auto). Custom presets are unaffected; only those two preset rows are written, and other profile rows (for example `llm-*` or the top-level `skill-filesystem`) are not touched. If the target row is overridden by a global home patch (advanced setup), this feature is unsupported; when detected it skips without writing globally; while the home patch is present, turning the option off does not restore either—handle the home patch first. Confirm before enabling. Turning the option off, disabling, or uninstalling through DSH restores the configuration these two presets had before this feature was enabled: if there was no override, they return to the official presets; if there was an override, that override is restored; edits made while it was on are also rolled back by this restore. Deleting the plugin directory or uninstalling offline cannot run the restore. Requires the host configEditor; without it, nothing is written. After installing/reloading the plugin at runtime, restart DSH before presetSync can take effect.',
       },
       {
         group: '行为', groupEn: 'Behavior', label: '要求可取回原文', labelEn: 'Require raw-text retrieval', path: ['requireSessionQuery'], kind: 'boolean',
@@ -654,6 +654,7 @@ This plugin needs DSH base components (tool registry, system-prompt assembly, se
           function PresetSyncIntro() {
             const [snap, setSnap] = useState(() => formController.getSnapshot())
             const [seen, setSeen] = useState(introSeen)
+            const dialogRef = useRef(null)
             const dismiss = () => { markIntroSeen(); setSeen(true) }
             useEffect(() => {
               const update = () => setSnap(formController.getSnapshot())
@@ -682,7 +683,7 @@ This plugin needs DSH base components (tool registry, system-prompt assembly, se
                   return
                 }
                 if (event.key !== 'Tab') return
-                const dialog = document.getElementById('ebbing-context-intro-dialog')
+                const dialog = dialogRef.current
                 if (!dialog) return
                 const nodes = dialog.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')
                 if (!nodes.length) return
@@ -719,6 +720,7 @@ This plugin needs DSH base components (tool registry, system-prompt assembly, se
             },
             h('div', {
               id: 'ebbing-context-intro-dialog',
+              ref: dialogRef,
               style: introCardStyle,
               role: 'dialog',
               'aria-modal': 'true',

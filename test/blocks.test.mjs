@@ -1,6 +1,6 @@
 // 区块划分与锚点解析的断言测试（失败以非零退出码结束）。
 // 跑法：node plugin/test/blocks.test.mjs
-import { PRODUCT_FLOOR, canCompressZone, costOfMessage, isTurnBoundaryPair, keepTurnsState, lastCompressibleTurn, parseHeader, readZones, resolveTurnAnchor, resolveZoneIndex, routeOf, productFloor, turnBounds, worthCompressing, writableTo, zoneRangeCost } from '../lib/blocks.js'
+import { PRODUCT_FLOOR, canCompressZone, costOfMessage, isTurnBoundaryPair, keepTurnsState, lastCompressibleTurn, parseHeader, projectionValueOf, readZones, resolveTurnAnchor, resolveZoneIndex, routeOf, productFloor, turnBounds, worthCompressing, writableTo, zoneRangeCost } from '../lib/blocks.js'
 
 let failed = 0
 let total = 0
@@ -32,7 +32,79 @@ const ctx = {
     : null),
 }
 
+// 0.3.0-alpha.1 把投影读口从 snapshot() 改名为 getProjections()；旧名与
+// stateOf(session,key) 都还在。这里钉住“新名优先、旧名兜底、弃用读口最后”。
+{
+  const calls = []
+  const alpha1 = {
+    sessionProjections: {
+      getProjections: (_session, keys) => {
+        calls.push(keys)
+        return { values: { contextPressure: { contextWindow: 111 } } }
+      },
+      snapshot: () => { throw new Error('旧名不应先被调用') },
+      stateOf: () => { throw new Error('弃用读口不应先被调用') },
+    },
+  }
+  const used = projectionValueOf(alpha1, {}, 'contextPressure')
+  const fallback = projectionValueOf({
+    sessionProjections: {
+      getProjections: () => { throw new Error('新读口瞬态失败') },
+      stateOf: () => ({ pressureTokens: 7 }),
+    },
+  }, {}, 'contextPressure')
+  const missing = projectionValueOf({
+    sessionProjections: {
+      getProjections: () => ({ values: {} }),
+      stateOf: () => ({ contextWindow: 9 }),
+    },
+  }, {}, 'contextPressure')
+  const directThrow = projectionValueOf({
+    get: () => { throw new Error('ctx.get 不可用') },
+    get sessionProjections() { throw new Error('直接属性不可用') },
+  }, {}, 'contextPressure')
+  check('alpha.1 投影读口 getProjections 优先，缺 key/抛错退 stateOf，取服务失败返回 null',
+    used && used.contextWindow === 111 && calls.length === 1 && calls[0][0] === 'contextPressure'
+      && fallback && fallback.pressureTokens === 7
+      && missing && missing.contextWindow === 9
+      && directThrow === null,
+    JSON.stringify({ used, calls, fallback, missing, directThrow }))
+}
+{
+  const alpha4 = {
+    get: (name) => (name === 'sessionProjections'
+      ? {
+          // alpha.4 的 snapshot 也给 wire view：turnOutline 的 view 是数组。
+          snapshot: () => ({ values: { turnOutline: [{ turn: 1, seq: 9 }] } }),
+          stateOf: () => { throw new Error('有 snapshot 时不应走弃用读口') },
+        }
+      : null),
+  }
+  const used = projectionValueOf(alpha4, {}, 'turnOutline')
+  check('alpha.4 投影旧名 snapshot 兜底，且服务经 ctx.get 也能取到',
+    Array.isArray(used) && used[0] && used[0].turn === 1, JSON.stringify(used))
+}
+{
+  const old = { sessionProjections: { stateOf: () => ({ pressureTokens: 42 }) } }
+  const used = projectionValueOf(old, {}, 'contextPressure')
+  check('更老宿主只剩 stateOf 时仍可读', used && used.pressureTokens === 42, JSON.stringify(used))
+}
+
 const zones = readZones(ctx, session)
+{
+  // 端到端钉住 alpha.1 的 wire view 形状：getProjections.values.turnOutline
+  // 是 [{turn,seq}] 数组，不是 { turns: [...] }。readTurnStarts 必须两种都收。
+  const wireCtx = {
+    get: (name) => (name === 'sessionProjections'
+      ? { getProjections: () => ({ values: { turnOutline: [{ turn: 1, seq: 9 }, { turn: 2, seq: 49 }] } }) }
+      : null),
+  }
+  const wireZones = readZones(wireCtx, session)
+  check('alpha.1 turnOutline 的 wire view 数组能被 readTurnStarts 读回',
+    Array.isArray(wireZones.turnStarts) && wireZones.turnStarts.length === 2
+      && wireZones.turnStarts[0].turn === 1 && wireZones.turnStarts[1].turn === 2,
+    JSON.stringify(wireZones.turnStarts))
+}
 const pruned = zones.zones.l0.find((n) => n.seq === 100)
 check('被替换过的工具结果算第 1 轮（按表层位置，不按事件号）', pruned && pruned.turn === 1, pruned ? `实际 turn=${pruned.turn}` : '没找到该节点')
 
@@ -122,7 +194,7 @@ check('keepTurns 只挡最近几轮，更早的仍可压', resolveTurnAnchor(wid
 const rawT4 = { zones: { l0: [{ seq: 1, turn: 4 }], l1: [], l2: [], l3: [] }, currentTurn: 5, turnStarts: [], turnStartIndex: new Map(), nodes: [1] }
 const tooNew = resolveTurnAnchor(rawT4, 'T4', 2)
 // 名额上限是 T2，但 T2 及更早的轮在表层上没有原文：文案要把"名额"和"实际能不能写"分开说。
-check('越过保护圈的轮号被拒并给出名额上限', !tooNew.ok && /名额上限是 T2/.test(tooNew.reason) && /没有可写的 to/.test(tooNew.reason), JSON.stringify(tooNew))
+check('越过保护范围的轮号被拒并给出名额上限', !tooNew.ok && /最后 2 轮受保护，不在可选范围内/.test(tooNew.reason) && !/最后 2 轮要留着/.test(tooNew.reason) && /名额上限是 T2/.test(tooNew.reason) && /没有可写的 to/.test(tooNew.reason), JSON.stringify(tooNew))
 check('最远可压轮号 = 当前轮 − 1 − keepTurns', lastCompressibleTurn(zones, 0) === 1 && lastCompressibleTurn(zones, 1) === null)
 
 // 级联判据是"还能压"：某层只剩 1 块时不该再逼着一起压，否则整批永远过不去。

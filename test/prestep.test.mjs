@@ -162,7 +162,7 @@ await check('/context-status 第一行报告表层读到什么（正向信号）
   const session = blockSession(2, 100)
   const ctx = fakeCtx(session)
   ctx.session = session
-  ctx.tools = { register: () => () => {} }
+  ctx.tools = { resolve() {}, register: () => () => {} }
   apply(ctx, { ...DEFAULTS })
   await ctx.handlers.get('agent/created')({ agent: { id: 'a1' } })
   const cmd = ctx.commands[0]
@@ -176,7 +176,7 @@ await check('/context-status 顶部报告 Host 组合不完整（agent-loop/llm 
   const session = blockSession(2, 100)
   const ctx = fakeCtx(session)
   ctx.session = session
-  ctx.tools = { register: () => () => {} }
+  ctx.tools = { resolve() {}, register: () => () => {} }
   const inner = ctx.get
   ctx.get = (name) => (name === 'agentLoop' || name === 'llm' ? undefined : inner(name))
   apply(ctx, { ...DEFAULTS })
@@ -190,7 +190,7 @@ await check('冷 cache 补探期间取消：不得给已取消的轮补写轮次
   const session = blockSession(2, 100)
   const ctx = fakeCtx(session, { warm: false })
   ctx.session = session
-  ctx.tools = { register: () => () => {} }
+  ctx.tools = { resolve() {}, register: () => () => {} }
   apply(ctx, { ...DEFAULTS })
   const agent = { id: 'a1' }
   const aborter = new AbortController()
@@ -205,10 +205,17 @@ await check('apply() 能挂上：两个工具 + 一条命令', async () => {
   const registered = []
   const ctx = fakeCtx(null)
   // tools 是服务对象而不是数组：换成只记录注册的注册器
-  ctx.tools = { register: (tool) => (registered.push(tool), () => {}) }
+  ctx.tools = { resolve() {}, register: (tool) => (registered.push(tool), () => {}) }
   apply(ctx, {})
   assert.deepEqual(inject, ['tools', 'sessions', 'tokenMeter', 'agents', 'systemPrompt'], 'systemPrompt 必须是硬注入，缺了不能 fail-open')
   assert.deepEqual(registered.map((t) => t.name).sort(), ['compress', 'context_map'])
+  // 0.3.0-rc.1 的 ToolDefinition 仍要求 canonical `output`，execute 返回该 output 的值。
+  // 这两个字段缺一个，宿主会在注册期/执行期直接拒绝；这里钉住形状，避免“测试绿但装不上”。
+  for (const tool of registered) {
+    assert.ok(tool.output && tool.output.schema, `${tool.name} 缺 output.schema`)
+    assert.equal(typeof tool.output.render, 'function', `${tool.name} 缺 output.render`)
+    assert.equal(typeof tool.execute, 'function', `${tool.name} 缺 execute`)
+  }
   const mapDesc = registered.find((t) => t.name === 'context_map').description
   assert.match(mapDesc, /所有 compress 成功回执都只有一行占用/, 'context_map 描述要跟所有成功回执新行为')
   assert.doesNotMatch(mapDesc, /除轮末叫醒压缩轮以外的成功回执/, '旧描述不能残留')
@@ -245,7 +252,7 @@ function schemaViolations(root, path) {
 await check('compress 的参数树符合宿主 raw-schema 边界（嵌套层用 required 数组）', async () => {
   const registered = []
   const ctx = fakeCtx(null)
-  ctx.tools = { register: (tool) => (registered.push(tool), () => {}) }
+  ctx.tools = { resolve() {}, register: (tool) => (registered.push(tool), () => {}) }
   apply(ctx, {})
   const compress = registered.find((t) => t.name === 'compress')
   assert.deepEqual(schemaViolations(compress.parameters, 'parameters'), [])
@@ -259,7 +266,7 @@ await check('compress 的参数树符合宿主 raw-schema 边界（嵌套层用 
 await check('pre-step 空跑：不抛异常，且一定调用 next()', async () => {
   const session = fakeSession([10], [{ role: 'user', content: [{ type: 'text', text: '你好' }] }])
   const ctx = fakeCtx(session)
-  ctx.tools = { register: () => () => {} }
+  ctx.tools = { resolve() {}, register: () => () => {} }
   apply(ctx, {})
   const handler = ctx.handlers.get('agent/pre-step')
   let nexted = false
@@ -317,7 +324,7 @@ async function warmAgent(ctx, id = 'a1') {
 function usageCtx(session, options = {}) {
   const ctx = fakeCtx(session, options)
   // 会话搜索必须装着：提醒现在走同一道闸门（回归修复），没装就不叫醒。
-  ctx.tools = { register: () => () => {}, get: (name) => (name === 'session_event_read' || name === 'session_event_search' ? {} : undefined) }
+  ctx.tools = { resolve() {}, register: () => () => {}, get: (name) => (name === 'session_event_read' || name === 'session_event_search' ? {} : undefined) }
   ctx.tokenMeter = { measure: () => ({ totalTokens: session.used }) }
   return ctx
 }
@@ -802,7 +809,7 @@ await check('root-wake 成功压缩：首行先结束、尾行再收手，且不
   session.used = 200
   const ctx = usageCtx(session)
   const registered = []
-  ctx.tools = { register: (t) => (registered.push(t), () => {}), get: (name) => (name === 'session_event_read' || name === 'session_event_search' ? {} : undefined) }
+  ctx.tools = { resolve() {}, register: (t) => (registered.push(t), () => {}), get: (name) => (name === 'session_event_read' || name === 'session_event_search' ? {} : undefined) }
   apply(ctx, { ...DEFAULTS, reservedTokens: 0, triggerPct: 0.75, keepTurns: 1, notice: { ...DEFAULTS.notice, growthTokens: 50 } })
   const agent = wakeAgent()
   const t1 = STEP(5, 1, { agent })
@@ -833,7 +840,7 @@ await check('叫醒轮里 /context-status 与 context_map 都按 wake 给须知�
   session.used = 200
   const ctx = usageCtx(session)
   const registered = []
-  ctx.tools = { register: (tool) => (registered.push(tool), () => {}), get: () => ({}) }
+  ctx.tools = { resolve() {}, register: (tool) => (registered.push(tool), () => {}), get: () => ({}) }
   apply(ctx, { ...DEFAULTS, reservedTokens: 0, triggerPct: 0.75, keepTurns: 1, notice: { ...DEFAULTS.notice, growthTokens: 50 } })
   const agent = wakeAgent()
   const t1 = STEP(5, 1, { agent })
@@ -913,7 +920,8 @@ await check('叫醒轮里宿主注入/子代理返回/工具返回不算用户�
   await ctx.handlers.get('agent/pre-step')(claimWake(6, agent), () => {})
   agent.inbox.nextTurn.length = 0
   // 反向白名单：只有 user / user-question-reply / schedule 算用户开口；
-  // 宿主注入、子代理返回、工具/助手来源、以及未来未知 kind 都不降 plain。
+  // latest-reminder 是 0.3.0 chat preset 的 user-role 来源，但不是人的指令，不能降 plain；
+  // 宿主注入、子代理返回、工具/助手来源、以及未来未知 kind 也都不降 plain。
   session.seq += 1
   await ctx.handlers.get('agent/pre-step')(STEP(6, 2, {
     agent,
@@ -923,6 +931,7 @@ await check('叫醒轮里宿主注入/子代理返回/工具返回不算用户�
       { source: { kind: 'skill-catalog' }, content: [{ type: 'text', text: '技能目录更新' }] },
       { source: { kind: 'subagent-settled' }, content: [{ type: 'text', text: '子代理完成' }] },
       { source: { kind: 'time-context' }, content: [{ type: 'text', text: '时间采样' }] },
+      { source: { kind: 'latest-reminder' }, content: [{ type: 'text', text: '<system-reminder>2026-12-13,周六,Web,zh</system-reminder>' }] },
       { source: { kind: 'tool' }, content: [{ type: 'text', text: '工具结果' }] },
       { source: { kind: 'model' }, content: [{ type: 'text', text: '模型切换' }] },
       { source: { kind: 'future-host-injection' }, content: [{ type: 'text', text: '未来宿主的未知注入' }] },
@@ -1045,7 +1054,7 @@ await check('子代理工具闸门：step>1 且未到线时拒绝 compress', asy
   const ctx = usageCtx(session)
   ctx.agents = { requireInitiator: () => ({ id: 'sub-gate' }) }
   const registered = []
-  ctx.tools = { register: (t) => (registered.push(t), () => {}), get: (name) => (name === 'session_event_read' || name === 'session_event_search' ? {} : undefined) }
+  ctx.tools = { resolve() {}, register: (t) => (registered.push(t), () => {}), get: (name) => (name === 'session_event_read' || name === 'session_event_search' ? {} : undefined) }
   apply(ctx, { ...DEFAULTS, reservedTokens: 0, triggerPct: 0.99 })
   const agent = wakeAgent()
   agent.id = 'sub-gate'
@@ -1066,7 +1075,7 @@ await check('子代理工具闸门：到线 step>1 允许一次 override', async
   const ctx = usageCtx(session)
   ctx.agents = { requireInitiator: () => ({ id: 'sub-gate-line' }) }
   const registered = []
-  ctx.tools = { register: (t) => (registered.push(t), () => {}), get: (name) => (name === 'session_event_read' || name === 'session_event_search' ? {} : undefined) }
+  ctx.tools = { resolve() {}, register: (t) => (registered.push(t), () => {}), get: (name) => (name === 'session_event_read' || name === 'session_event_search' ? {} : undefined) }
   apply(ctx, { ...DEFAULTS, reservedTokens: 0, triggerPct: 0.75 })
   const agent = wakeAgent()
   agent.id = 'sub-gate-line'
@@ -1084,7 +1093,7 @@ await check('到线内联触发成功压缩：回执要求继续任务（不是�
   const session = lineSession(3600)
   const ctx = usageCtx(session)
   const registered = []
-  ctx.tools = { register: (t) => (registered.push(t), () => {}), get: (name) => (name === 'session_event_read' || name === 'session_event_search' ? {} : undefined) }
+  ctx.tools = { resolve() {}, register: (t) => (registered.push(t), () => {}), get: (name) => (name === 'session_event_read' || name === 'session_event_search' ? {} : undefined) }
   apply(ctx, LINE_CONFIG)
   const agent = wakeAgent()
   const step = STEP(3, 1, { agent })
@@ -1108,7 +1117,7 @@ await check('子代理成功压缩：回执必须继续任务，不能收手', a
   const ctx = usageCtx(session)
   ctx.agents = { requireInitiator: () => ({ id: 'sub-receipt' }) }
   const registered = []
-  ctx.tools = { register: (t) => (registered.push(t), () => {}), get: (name) => (name === 'session_event_read' || name === 'session_event_search' ? {} : undefined) }
+  ctx.tools = { resolve() {}, register: (t) => (registered.push(t), () => {}), get: (name) => (name === 'session_event_read' || name === 'session_event_search' ? {} : undefined) }
   apply(ctx, LINE_CONFIG)
   const agent = wakeAgent()
   agent.id = 'sub-receipt'
@@ -1131,7 +1140,7 @@ await check('闸门只拦子代理：根会话 step>1 压缩放行', async () =>
   const session = usageSession(100)
   const ctx = usageCtx(session)
   const registered = []
-  ctx.tools = { register: (t) => (registered.push(t), () => {}), get: (name) => (name === 'session_event_read' || name === 'session_event_search' ? {} : undefined) }
+  ctx.tools = { resolve() {}, register: (t) => (registered.push(t), () => {}), get: (name) => (name === 'session_event_read' || name === 'session_event_search' ? {} : undefined) }
   apply(ctx, { ...DEFAULTS, reservedTokens: 0, triggerPct: 0.99 })
   const agent = wakeAgent()
   await ctx.handlers.get('agent/pre-step')(STEP(1, 1, { agent }), () => {})
@@ -1148,7 +1157,7 @@ await check('notice.enabled=false：子代理闸门也放行', async () => {
   const ctx = usageCtx(session)
   ctx.agents = { requireInitiator: () => ({ id: 'sub-notice-off' }) }
   const registered = []
-  ctx.tools = { register: (t) => (registered.push(t), () => {}), get: (name) => (name === 'session_event_read' || name === 'session_event_search' ? {} : undefined) }
+  ctx.tools = { resolve() {}, register: (t) => (registered.push(t), () => {}), get: (name) => (name === 'session_event_read' || name === 'session_event_search' ? {} : undefined) }
   apply(ctx, { ...DEFAULTS, reservedTokens: 0, triggerPct: 0.99, notice: { ...DEFAULTS.notice, enabled: false } })
   const agent = wakeAgent()
   agent.id = 'sub-notice-off'
@@ -1167,7 +1176,7 @@ await check('子代理工具闸门：notifySubagents=false 时放行', async () 
   const ctx = usageCtx(session)
   ctx.agents = { requireInitiator: () => ({ id: 'sub-quiet' }) }
   const registered = []
-  ctx.tools = { register: (t) => (registered.push(t), () => {}), get: (name) => (name === 'session_event_read' || name === 'session_event_search' ? {} : undefined) }
+  ctx.tools = { resolve() {}, register: (t) => (registered.push(t), () => {}), get: (name) => (name === 'session_event_read' || name === 'session_event_search' ? {} : undefined) }
   apply(ctx, { ...DEFAULTS, reservedTokens: 0, triggerPct: 0.99, notice: { ...DEFAULTS.notice, notifySubagents: false } })
   const agent = wakeAgent()
   agent.id = 'sub-quiet'
@@ -1367,7 +1376,7 @@ function hugeToolResultSession(text) {
 await check('pre-step 不剪枝：超大工具返回原样留着，只有 compress 才剪', async () => {
   const session = hugeToolResultSession('x'.repeat(5000))
   const ctx = fakeCtx(session)
-  ctx.tools = { register: () => () => {} }
+  ctx.tools = { resolve() {}, register: () => () => {} }
   const pruneCalls = []
   const realGet = ctx.get
   ctx.get = (name) => {
@@ -1390,7 +1399,7 @@ await check('pre-step 不剪枝：超大工具返回原样留着，只有 compre
 await check('turn-stopping 按 serial 派发只传一个参数：不抛异常，也不依赖 next', async () => {
   const session = fakeSession([10], [{ role: 'user', content: [{ type: 'text', text: '你好' }] }])
   const ctx = fakeCtx(session)
-  ctx.tools = { register: () => () => {} }
+  ctx.tools = { resolve() {}, register: () => () => {} }
   apply(ctx, {})
   const handler = ctx.handlers.get('agent/turn-stopping')
   assert.equal(typeof handler, 'function', 'turn-stopping 必须挂上')
@@ -1908,7 +1917,7 @@ await check('旁路先建了状态（那一步拿不到用量）：下一次仍�
     session.requestContext = () => ({ contextWindow: 100000 })
     const config = { ...DEFAULTS, reservedTokens: 0, triggerPct: 0.99, notice: { ...DEFAULTS.notice, growthTokens: 50 } }
     const ctx = fakeCtx(session)
-    ctx.tools = { register: () => () => {}, get: (name) => (name === 'session_event_read' || name === 'session_event_search' ? {} : undefined) }
+    ctx.tools = { resolve() {}, register: () => () => {}, get: (name) => (name === 'session_event_read' || name === 'session_event_search' ? {} : undefined) }
     apply(ctx, config)
     await ctx.handlers.get('agent/pre-step')(STEP(1), () => {}) // 没有 tokenMeter → readUsage 拿不到读数
     // 用量恢复，且相对盘上基线长了 200（≥ 50）。bump seq 让使用量缓存失效（null 也被缓存过）。
@@ -2299,7 +2308,9 @@ await check('每步只扫一遍表层（三个用途共用同一份，不再各�
   const firstStep = scans
   await ctx.handlers.get('agent/pre-step')(STEP(3, 2), () => {})
   const bothSteps = scans
-  assert.ok(firstStep >= 1, '至少要扫一次（不然什么都不知道）')
+  // helper 先走 ctx.get（宿主约定），取不到才读直接属性；这个夹具的 ctx.get
+  // 计数因此至少为 1，且每步最多 1 次。若 helper 退化成每步多次取服务，这条会红。
+  assert.ok(firstStep >= 1, '至少要经 ctx.get 取一次投影服务（不然计数守卫恒真）')
   assert.ok(firstStep <= 1, '一步最多扫一次，实际 ' + firstStep + ' 次')
   assert.ok(bothSteps - firstStep <= 1, '第二步也最多一次，实际多了 ' + (bothSteps - firstStep) + ' 次')
 })
@@ -2579,14 +2590,14 @@ await check('R3 回归：停用会话搜索期间占用掉到线下，指示灯�
   await ctx.handlers.get('agent/turn-stopping')({ turn: 3, signal: t3.signal })
   assert.equal(onlyKind(session, NOTICE_KIND).length, 1, '第一次越线要报内联')
   // 用户在第二、三轮之间把会话搜索插件关掉，同时占用掉到线下。
-  ctx.tools = { register: () => () => {}, get: () => undefined }
+  ctx.tools = { resolve() {}, register: () => () => {}, get: () => undefined }
   session.used = 400
   session.seq += 1
   const t4 = STEP(4, 1)
   await ctx.handlers.get('agent/pre-step')(t4, () => {})
   assert.equal(onlyKind(session, NOTICE_KIND).length, 1, '没装会话搜索时不许再发')
   // 重新启用，用量再次越线：这一次的到线提醒必须能发出来。
-  ctx.tools = { register: () => () => {}, get: (name) => (name === 'session_event_read' || name === 'session_event_search' ? {} : undefined) }
+  ctx.tools = { resolve() {}, register: () => () => {}, get: (name) => (name === 'session_event_read' || name === 'session_event_search' ? {} : undefined) }
   session.used = 3600
   session.seq += 1
   const t5 = STEP(5, 1)
@@ -2598,7 +2609,7 @@ await check('R3 回归：停用会话搜索期间占用掉到线下，指示灯�
 await check('没装会话搜索插件：不写提醒（地图、工具与到线 inline 都停用）', async () => {
   const session = usageSession(900)
   const ctx = usageCtx(session)
-  ctx.tools = { register: () => () => {}, get: () => undefined }
+  ctx.tools = { resolve() {}, register: () => () => {}, get: () => undefined }
   apply(ctx, { ...DEFAULTS, reservedTokens: 0 })
   const step = STEP(3)
   await ctx.handlers.get('agent/pre-step')(step, () => {})
@@ -2609,7 +2620,7 @@ await check('没装会话搜索插件：不写提醒（地图、工具与到线 
   // 压得动分支（C1 原性质）：闸门必须连常规提醒一起挡，不能只挡 inline。
   const s2 = lineSession(3600)
   const ctx2 = usageCtx(s2)
-  ctx2.tools = { register: () => () => {}, get: () => undefined }
+  ctx2.tools = { resolve() {}, register: () => () => {}, get: () => undefined }
   apply(ctx2, LINE_CONFIG)
   const step2 = STEP(3, 1, { agent: wakeAgent() })
   await ctx2.handlers.get('agent/pre-step')(step2, () => {})
@@ -2633,7 +2644,7 @@ await check('alpha.3 tools.get 无 root 抛错：按没装会话搜索处理，c
   const ctx = usageCtx(session)
   const registered = []
   ctx.tools = {
-    register: (tool) => (registered.push(tool), () => {}),
+    resolve() {}, register: (tool) => (registered.push(tool), () => {}),
     get: () => { throw new Error('ToolRegistryUnavailableError') },
   }
   apply(ctx, { ...DEFAULTS, reservedTokens: 0 })
@@ -2801,7 +2812,7 @@ await check('compress 描述开头形状 + schema 顺序：to 在层对象里、
   const session = usageSession(120)
   const ctx = usageCtx(session)
   const registered = []
-  ctx.tools = { register: (tool) => (registered.push(tool), () => {}), get: (name) => (name === 'session_event_read' || name === 'session_event_search' ? {} : undefined) }
+  ctx.tools = { resolve() {}, register: (tool) => (registered.push(tool), () => {}), get: (name) => (name === 'session_event_read' || name === 'session_event_search' ? {} : undefined) }
   apply(ctx, { ...DEFAULTS })
   const compress = registered.find((tool) => tool.name === 'compress')
   assert.ok(compress, 'compress 工具要注册')
@@ -2866,7 +2877,7 @@ await check('compress 描述开头形状 + schema 顺序：to 在层对象里、
 })
 
 // 2026-11-12 用户 E 待办：占用达到总长线（triggerPct）时，pre-step 的"压得动"判据也必须
-// 按运行时 keepTurns=0 算；否则地图说能压、提醒却仍按保护圈判"压不动"。
+// 按运行时 keepTurns=0 算；否则地图说能压、提醒却仍按保护范围判"压不动"。
 await check('E：占用达到总长线时 pre-step 按 keepTurns=0 判可压，降回线下恢复', async () => {
   const messages = [
     { role: 'system', content: [{ type: 'text', text: 'sys' }] },
@@ -2884,6 +2895,7 @@ await check('E：占用达到总长线时 pre-step 按 keepTurns=0 判可压，�
   const ctx = usageCtx(session)
   const baseGet = ctx.get.bind(ctx)
   ctx.get = (name) => (name === 'sessionProjections' ? projections : baseGet(name))
+  ctx.sessionProjections = projections
   // 总长线 = 75%；未到线时 keepTurns=2 仍保护最近两轮，到线后运行时按 0。
   const cfg = { ...DEFAULTS, reservedTokens: 0, keepTurns: 2, triggerPct: 0.75 }
 
@@ -2904,6 +2916,7 @@ await check('E：占用达到总长线时 pre-step 按 keepTurns=0 判可压，�
   const ctx2 = usageCtx(overSession)
   const baseGet2 = ctx2.get.bind(ctx2)
   ctx2.get = (name) => (name === 'sessionProjections' ? projections : baseGet2(name))
+  ctx2.sessionProjections = projections
   apply(ctx2, cfg)
   await ctx2.handlers.get('agent/pre-step')(overStep, () => {})
   await ctx2.handlers.get('agent/turn-stopping')({ turn: 4, signal: overStep.signal }, () => {})
@@ -2930,6 +2943,7 @@ await check('E：同一轮跨过总长线时 compressKeep 触发重算', async (
   const ctx = usageCtx(session)
   const baseGet = ctx.get.bind(ctx)
   ctx.get = (name) => (name === 'sessionProjections' ? projections : baseGet(name))
+  ctx.sessionProjections = projections
   const cfg = { ...DEFAULTS, reservedTokens: 0, keepTurns: 2, triggerPct: 0.75, notice: { ...DEFAULTS.notice, growthTokens: 50 } }
   apply(ctx, cfg)
 
@@ -3150,7 +3164,7 @@ await check('presetSync 关闭时 configEditor 晚到也不写宿主配置', asy
     edit: async () => { edits.push(1) },
   }
   const ctx = fakeCtx(blockSession(2, 100))
-  ctx.tools = { register: () => () => {} }
+  ctx.tools = { resolve() {}, register: () => () => {} }
   apply(ctx, { ...DEFAULTS, presetSync: false })
   // configEditor 尚未到达；服务晚到后也不应在开关关闭时写 preset。
   ctx.provide('configEditor', editor)

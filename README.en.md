@@ -17,8 +17,8 @@ The older it is, the coarser it gets — but **nothing is ever deleted**. The ra
 
 `ebbing` means "fading away": whether to compress, and how far, is the model's own decision under context pressure — not a scheduled job.
 
-> **Status**: 0.2.26 is the latest published release (2026-12-09; presetSync + first-install notice + bilingual README). Feature-complete, all tests green, and compaction has run on a real machine. What is missing is a **reproducible verification record** — the maps, logs and before/after comparisons were not archived. Target host: DSH 0.2.1-rc.3 ~ 0.2.3-alpha.4 (compatibility ceiling 0.2.3-alpha.4; newer hosts are rejected at install time). Back up your profile first and try it in a fresh session.
-> Per-version changes: [CHANGELOG](CHANGELOG.md).
+> **Status**: 0.2.26 is the latest published release (2026-12-09; presetSync + first-install notice + bilingual README); the current branch is a 0.2.28 candidate containing the 0.2.27 keepTurns work and DSH 0.3.0-alpha.1 adaptation, plus DSH 0.3.0-rc.1 compatibility (alpha.1 → rc.1 has no core source changes; peer ceiling `<=0.3.0-rc.1`; projection read face falls back `getProjections` → `snapshot` → `stateOf`), not published yet. Feature-complete, all **767 tests across 16 files** green, and compaction has run on a real machine. What is missing is a **reproducible verification record** — the maps, logs and before/after comparisons were not archived. Target host: DSH 0.2.1-rc.3 ~ 0.3.0-rc.1 (compatibility ceiling 0.3.0-rc.1; newer hosts are rejected at install time). The rc.1 desktop build bundles Electron 44.11.5, whose embedded Node 24.22.3 satisfies its `^24.22.3 || >=26.13.1` engine; the PATH Node is not the runtime DSH uses for plugins, so rc.1 is not yet verified on a real host because it has not been installed and smoke-tested, not because Node blocks installation. Back up your profile first and try it in a fresh session.
+> Per-version changes: [CHANGELOG](https://github.com/Light-EI/dsh-ebbing-context/blob/main/CHANGELOG.md).
 
 ---
 
@@ -28,10 +28,12 @@ The older it is, the coarser it gets — but **nothing is ever deleted**. The ra
 - **Key name = the layer to compress**: `l0` compresses raw text → L1 blocks; `l1` compresses L1 → L2; `l2` compresses L2 → L3; `l3` folds the whole L3 region into one block (the only key without `to`).
 - **`to` must be copied from the map**: `l0` takes a turn number (`T` + the real turn from the map); `l1`/`l2` take the 1-based block index within that region. A wrong value is rejected, and the rejection carries a refreshed map.
 - **Cascade**: when compressing a deeper layer, every shallower layer that can still be compressed must be given in the same batch, otherwise the whole batch is rejected (the prefix cache is invalidated only once).
-- **Zero ledger**: no database; layers are recomputed from the session surface every turn, and a block's identity is its first line `〔L1｜T16–T19｜ev 4121–4390〕title`. Growth-reminder baselines/thresholds are kept in a small per-session state file; delete it to start over.
+- **Zero ledger**: no database; layers are recomputed from the session surface every turn, and a block's identity is its first line `〔L1｜T16–T19｜ev 4121–4390〕title`. Growth-reminder baselines/thresholds and the two turn numbers used for the current scenario are kept in `DSH_HOME/logs/ebbing-context-state/<sessionId>.json`, so they survive a restart; delete it to start over.
 - **Turn markers**: at the end of every turn the plugin writes a small `〔轮次标记〕下一轮 T57` message, so after turns are compacted you can still see which turns a block covers. It is written by the plugin, not by the user; the system prompt says so.
-- **Reminds, never acts**: when usage hits the line, grows a lot, or a layer exceeds its quota, it wakes the model at the end of the turn with a fresh map. It never compresses by itself and never pushes you toward `/compact`.
-- **Zero trace in unsupported sessions**: under PTC, a `complete` persona, or a host without event-by-number readback, the two tools are hidden, the prompt section is empty, all hooks are no-ops, and no session node is written.
+- **Reminds, never acts**: a 75% line crossing is reminded inline in the current step (root and subagent alike); root growth/quota reminders wake the model at the end of the turn; subagent growth/quota reminders are inline at turn start. Every reminder carries a fresh map. It never compresses by itself and never pushes you toward `/compact`.
+- **Zero trace in unsupported sessions**: **on supported hosts**, under PTC, Chat (a `complete` persona), Minimal, or a host without event-by-number readback, the two tools are hidden, the prompt section is empty, all hooks are no-ops, and no session node is written. If the host has neither `when` nor `restrict`, the tools may remain visible, but `execute` rejects with `host-hide-unavailable`.
+
+0.3.0 ships five official Web presets: **Standard, Chat, Creator, PTC, and Minimal**. Chat is an official preset on the same level as PTC/Minimal; EC works in Standard/Creator and qualifying custom presets, and is a no-op in Chat (`persona.complete`), PTC, and Minimal.
 
 The full design (layer model, cascade, protection boundaries, configuration, host contracts, limitations) is in [docs/SPEC.md](https://github.com/Light-EI/dsh-ebbing-context/blob/main/docs/SPEC.md) (currently in Chinese).
 
@@ -39,7 +41,7 @@ The full design (layer model, cascade, protection boundaries, configuration, hos
 
 ## Install
 
-> Published on npm: `dsh plugin add dsh-ebbing-context` (or `npm install dsh-ebbing-context`). The two methods below still work.
+> Published on npm (0.2.26): `dsh plugin add dsh-ebbing-context` (or `npm install dsh-ebbing-context`). The three methods below still work.
 
 **Method 1: from npm (recommended)**
 
@@ -66,9 +68,10 @@ After installing, confirm three things: the plugin card shows **running**, both 
 
 1. Open the profile's `cordis.patch.yml` and delete the `dsh-ebbing-context` section (including any `config` you changed in the panel). If you leave it, every start prints a warning on stderr about a patch pointing at a missing entry — harmless, but it keeps printing.
 2. The log lives at `$DSH_HOME/logs/ebbing-context.log` (plus `.1` / `.2` when rotated). Uninstalling does not delete it; remove it manually once you no longer need it for troubleshooting.
-**Optional: disable the host's built-in auto-compaction for Standard/Creator** (`presetSync`, off by default). When enabled, the plugin rebuilds `preset-standard` / `preset-cordis` from the current official DSH configuration at startup or when presets reload, and only additionally sets `compaction-basic.auto` to `false`; this mirrors the official presets, so it overwrites your edits to those two presets (and keeps overwriting them on startup/reload). Custom presets are unaffected. Turning the option off, disabling, or uninstalling through DSH restores the configuration from before it was enabled: if there was no override, the presets return to official; if there was an override, that override is restored; edits made while it was on are also rolled back. Deleting the plugin directory or uninstalling offline cannot run the restore. Requires host `configEditor`. After installing/reloading the plugin at runtime, restart DSH before `presetSync` can take effect.
+3. If you enabled `presetSync`, a normal disable/uninstall restores the two preset overrides; deleting the plugin directory or uninstalling offline cannot, so remove those overrides manually.
+**Optional: disable the host's built-in auto-compaction for Standard/Creator** (`presetSync`, off by default). When enabled, the plugin rebuilds `preset-standard` / `preset-cordis` from the current official DSH configuration at startup or when presets reload, and only additionally sets `compaction-basic.auto` to `false`; this mirrors the **entire config** of those presets, so it overwrites all your edits to those two presets (including fields other than `auto`, and keeps overwriting them on startup/reload). Custom presets are unaffected; **it writes only those two preset rows and does not touch other profile rows (for example `llm-*` or the top-level `skill-filesystem`); an item written inside those two presets' `config.plugins` belongs to the target row and is overwritten**. If `<DSH_HOME>/cordis.patch.yml` mentions either preset row, or cannot be read, the feature skips entirely and writes nothing global (`preset-sync-home-patch-unsupported` / `preset-sync-home-patch-unreadable`); therefore, while the home patch is present, turning the option off does not restore either—remove the home patch or the two profile overrides manually first. Turning the option off, disabling, or uninstalling through DSH restores the configuration from before it was enabled: if there was no override, the presets return to official; if there was an override, that override is restored; edits made while it was on are also rolled back. Deleting the plugin directory or uninstalling offline cannot run the restore. Requires host `configEditor`. After installing/reloading the plugin at runtime, restart DSH before `presetSync` can take effect.
 
-**Exception**: under PTC, minimal presets, or custom presets that do not enable the DSH basics this plugin needs, the plugin does not run; do **not** turn off native auto-compaction there — it is the only automatic fallback. A one-time notice at first install explains the default and the overwrite behavior.
+**Exception**: under PTC, Chat, minimal presets, or custom presets that do not enable the DSH basics this plugin needs, the plugin does not run; do **not** turn off native auto-compaction there — it is the only automatic fallback. A one-time notice at first install explains the default and the overwrite behavior, and suggests turning it on.
 
 ---
 
@@ -85,16 +88,16 @@ Defaults, meanings and rejection rules are in [docs/SPEC.md](https://github.com/
 - Requires the host to provide `agent/pre-step`, `agent/turn-stopping`, `agent/followup` and the session-surface API.
 - By default it requires the session-read tool `session_event_read`; if raw text cannot be retrieved, compression is disabled. `session_search` / `session_event_search` are optional full-text search extras.
 - It only performs paired replacements or edits the body of a `tool/result`; it never deletes a single node.
-- No network, no file reads, no telemetry.
+- No network and no telemetry. It does not read arbitrary files; the optional `presetSync` only reads `<DSH_HOME>/cordis.patch.yml` to detect a conflict.
 
 ## Known limitations
 
-- Parallel tool calls are not folded (and their results are not rewritten); the summary body stays in the context as an argument (the plugin may suggest sending it separately later).
+- Parallel tool calls are not folded (and their results are not rewritten); the summary body stays in the context as an argument; the tool description asks you to send `compress` alone.
 - Folding happens only before the next request goes out; a call that misses that window is not folded, and its record stays as is.
 - Only one `compress` call is allowed in one assistant message; a second one rejects the whole batch.
-- Images cannot be retrieved; the image ledger keeps only the first 6 event numbers (the count is exact).
+- Image content is not retrievable by the plugin; the image ledger keeps only the first 6 event numbers (the count is exact).
 - `presetSync` is a full preset override: enabling it overwrites edits to Standard/Creator; normal disable/uninstall restores the pre-enable state, but deleting the directory or uninstalling offline cannot.
-- If the turn outline is corrupt (the log is missing a `turn/start` or out of order), that turn reports a red error and is disabled. Missing turns are not corruption: they are repaired with turn markers, and the cut stays on a real boundary.
+- If the turn outline is corrupt (the log is missing a `turn/start` or out of order), that turn reports a red error and is disabled. Missing turns are not corruption: they are repaired with turn markers; if repair fails, only the block header label gets coarser, and the cut still stays on a real boundary.
 - Subagents participate by default (can be turned off); they also see compacted surfaces and need turn markers to know which turns a block covers.
 - Region usage is self-estimated by the plugin (about 0.6 token per Chinese character, 0.3 per English character); it tracks the host's meter closely but can differ by a few percent.
 - The one-time first-install notice is stored in `localStorage`; clearing it or using another browser may show it again.

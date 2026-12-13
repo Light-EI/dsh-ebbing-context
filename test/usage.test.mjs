@@ -62,6 +62,24 @@ await check('只有投影可用时用 projectedTokens（不是已消失的 surfa
   assert.equal(u.used, 1234)
   assert.equal(u.window, 10000)
   assert.equal(u.budget, 9500)
+
+  // alpha.1 的 getProjections 给 wire view（values.contextPressure），不是 state。
+  // 必须用新会话：readUsage 按 session + seq + config 缓存，复用上面那个 session
+  // 会直接命中旧结果，getProjections 一次都不会被调用（这条断言会变成恒真）。
+  let wireCalls = 0
+  const wireCtx = {
+    sessionProjections: {
+      getProjections: () => {
+        wireCalls += 1
+        return { values: { contextPressure: { pressureTokens: 800, projectedTokens: 1234, contextWindow: 10000 } } }
+      },
+    },
+  }
+  const wireSession = fakeSession({ requestHeader: () => ({ config: { maxTokens: 500 } }) })
+  const wire = readUsage(wireCtx, wireSession, config)
+  assert.equal(wire.used, 1234)
+  assert.equal(wire.window, 10000)
+  assert.ok(wireCalls >= 1, '必须真的走 getProjections，不能命中旧缓存')
 })
 
 await check('投影只有 pressureTokens 时退回它', () => {

@@ -2,7 +2,7 @@
 // 跑法：node plugin/test/preset-sync.test.mjs
 import assert from 'node:assert/strict'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
@@ -76,6 +76,88 @@ await check('只给 compaction-basic 打 auto=false，保留官方其它字段',
   assert.equal(desired.plugins[0].config.prefix, 'official-standard')
   assert.equal(logs.filter((item) => item.event === 'preset-sync-applied').length, 1)
 })
+
+await check('没有 profileContext.home：保留旧行为但记 home-unknown，不静默', async () => {
+  const inherited = official('standard')
+  const standard = entryFor('preset-standard', inherited, inherited, {})
+  const editor = makeEditor([standard])
+  const logs = []
+  const sync = createPresetSync({ editor, stateFile: null, log: (event) => logs.push(event) })
+  await sync.sync()
+  assert.equal(editor.edits.length, 1, '无法判断 home 时保持旧行为')
+  assert.equal(logs.includes('preset-sync-home-unknown'), true, '必须留下可诊断日志')
+})
+
+await check('home patch 提到目标行：同步和还原都跳过，不写 profile、不删 prior', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ec-preset-sync-home-'))
+  const home = join(dir, 'home')
+  const stateFile = join(dir, 'prior.json')
+  try {
+    const inherited = official('standard')
+    const standard = entryFor('preset-standard', inherited, inherited, {})
+    const editor = makeEditor([standard])
+    const logs = []
+    const sync = createPresetSync({ editor, home, stateFile, log: (event) => logs.push(event) })
+    await sync.sync()
+    assert.equal(editor.edits.length, 1, '没有 home patch 时先正常写一次，留下 prior')
+    assert.equal(existsSync(stateFile), true)
+
+    // home patch 出现并提到目标行：之后的 sync/restore 都必须 fail-closed。
+    mkdirSync(home, { recursive: true })
+    writeFileSync(join(home, 'cordis.patch.yml'), '- id: preset-standard\n  config: {}\n', 'utf8')
+    const synced = await sync.sync()
+    assert.equal(synced.retry, false)
+    assert.equal(editor.edits.length, 1, 'home patch 存在时不能再写 profile')
+    const restored = await sync.restore()
+    assert.equal(restored.retry, false)
+    assert.equal(editor.edits.length, 1, 'home patch 存在时不能还原/删 profile 行')
+    assert.equal(existsSync(stateFile), true, '跳过还原时 prior 不能被删')
+    assert.equal(logs.includes('preset-sync-home-patch-unsupported'), true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await check('home patch 只有无关行：仍正常同步，不误伤', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ec-preset-sync-home-'))
+  const home = join(dir, 'home')
+  try {
+    mkdirSync(home, { recursive: true })
+    writeFileSync(join(home, 'cordis.patch.yml'), '- id: llm-pi-ai\n  config: { providers: {} }\n', 'utf8')
+    const inherited = official('standard')
+    const standard = entryFor('preset-standard', inherited, inherited, {})
+    const editor = makeEditor([standard])
+    const logs = []
+    const sync = createPresetSync({ editor, home, stateFile: null, log: (event) => logs.push(event) })
+    await sync.sync()
+    assert.equal(editor.edits.length, 1, '无关 home 行不能阻止同步')
+    assert.equal(logs.includes('preset-sync-home-patch-unsupported'), false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+
+await check('home patch 读不出来：fail-closed，不写并记 unreadable', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ec-preset-sync-home-'))
+  const home = join(dir, 'home')
+  try {
+    mkdirSync(home, { recursive: true })
+    mkdirSync(join(home, 'cordis.patch.yml')) // 目录，readFileSync 会 EISDIR
+    const inherited = official('standard')
+    const standard = entryFor('preset-standard', inherited, inherited, {})
+    const editor = makeEditor([standard])
+    const logs = []
+    const sync = createPresetSync({ editor, home, stateFile: null, log: (event) => logs.push(event) })
+    const result = await sync.sync()
+    assert.equal(result.retry, false)
+    assert.equal(editor.edits.length, 0, '读不出 home patch 时不能猜，必须不写')
+    assert.equal(logs.includes('preset-sync-home-patch-unreadable'), true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 
 await check('镜像会覆盖用户对标准预设的手改（官方配置胜出）', async () => {
   const inherited = official('standard')

@@ -19,9 +19,9 @@
 
 ---
 
-## 状态（0.2.26 已发布）
+## 状态（0.2.26 已发布；0.2.28 候选）
 
-代码完整，测试全绿（`blocks` 139 / `callfold` 25 / `client` 31 / `client-render` 54 / `compress` 42 / `compress-e2e` 122 / `config` 28 / `imageprice` 19 / `log` 7 / `map` 61 / `mode` 24 / `preset-sync` 20 / `prestep` 125 / `scope` 7 / `state` 41 / `usage` 8，共 753 项）。**0.2.26 已发布（2026-12-09）**：新增可选 `presetSync`、首次安装中英弹窗、事务外调度器与重试。0.2.26 是线上版；本机仍装 0.2.20、宿主 0.2.2-rc.5。完整版本史见仓库 `CHANGELOG.md`。
+代码完整，测试全绿（`blocks` 143 / `callfold` 25 / `client` 33 / `client-render` 54 / `compress` 42 / `compress-e2e` 125 / `config` 28 / `imageprice` 19 / `log` 7 / `map` 61 / `mode` 25 / `preset-sync` 24 / `prestep` 125 / `scope` 7 / `state` 41 / `usage` 8，共 767 项）。**0.2.26 已发布（2026-12-09）**：新增可选 `presetSync`、首次安装中英弹窗、事务外调度器与重试。0.2.26 是线上版；当前分支是 `0.2.28` 候选（含 0.2.27 的 `keepTurns` 收口与 DSH 0.3.0-alpha.1 适配，并新增 0.3.0-rc.1 兼容：alpha.1→rc.1 无核心源码变化，peer 上限 `<=0.3.0-rc.1`，投影读口按 `getProjections` → `snapshot` → `stateOf` 回退），未发布。完整版本史见仓库 `CHANGELOG.md`。
 
 真机上碰到过、已经修掉的三个问题：
 
@@ -31,13 +31,15 @@
 
 装的时候建议：先备份 profile；装完看插件卡片是否「运行中」；确认 `context_map` / `compress` / `/context-status` 都在；先拿新会话试，别拿长会话试。
 
-目标宿主：**DSH 0.2.1-rc.3 ~ 0.2.3-alpha.4（0.2.26 线上版本的上限；0.2.22 版本只到 0.2.3-alpha.2，0.2.21 及更早只到 0.2.2-rc.5）**。本机宿主仍 0.2.2-rc.5，插件已装 0.2.20；alpha.4 起 `Session` 接口不再声明 `log`（实现里的 `log` 本就是 TS private，随实现搬到 `dsh-session-store`），插件改走 `snapshotEvents()` 兜底；`ctx.emit`/`Session.create` 未使用，ToolDefinition 的 `environment` 是可选字段；C1–C4 仍需真机。**0.2.26 的零痕迹闸门在 rc.4/rc.5 走 `when`、alpha.4 走 `restrict`；alpha.4 分支无真机。** §5.3 四项受控冒烟仍待逐项留证。宿主再出新版后要先核对再升插件，否则会被兼容性闸门拒绝安装（`0.2.3` 正式版及更新版本算新版，会被拒；`0.2.2`/`0.2.2-rc.6` 仍落在带 prerelease 的区间内，会被放行）。
+目标宿主：**DSH 0.2.1-rc.3 ~ 0.3.0-rc.1（0.2.28 候选的上限；0.2.27 只到 0.3.0-alpha.1；0.2.26 线上版本只到 0.2.3-alpha.4；0.2.22 只到 0.2.3-alpha.2，0.2.21 及更早只到 0.2.2-rc.5）**。rc.1 桌面版自带 Electron 44.11.5（内置 Node 24.22.3，满足 `^24.22.3 || >=26.13.1`），PATH 上的 Node 24.15.0 不是 DSH 插件运行时，不能用它判断能否安装；rc.1 尚未真机冒烟。alpha.4 起 `Session` 接口不再声明 `log`，插件走 `snapshotEvents()` 兜底；alpha.1 把投影读口从 `snapshot()` 改名为 `getProjections()`，插件按 `getProjections` → `snapshot` → `stateOf` 回退；rc.1 相对 alpha.1 的 21 个提交没有改这些核心源码，**rc.1 本身没有新增运行时适配**；`ctx.emit`/`Session.create` 未使用。**0.2.26 的零痕迹闸门在 rc.4/rc.5 走 `when`、alpha.4/alpha.1/rc.1 走 `restrict`；这些分支均无真机。** §5.3 四项受控冒烟仍待逐项留证。宿主再出新版后要先核对再升插件，否则会被兼容性闸门拒绝安装（`0.3.0` 正式版及更新版本算新版，会被拒；`0.2.2`/`0.2.2-rc.6` 仍落在带 prerelease 的区间内，会被放行）。
 
 ---
 
 ## 它怎么工作
 
-- **不支持会话对模型零痕迹**：PTC、极简、自定义 complete persona、缺会话搜索时，模型工具表里没有 `compress` / `context_map`，系统提示里没有 `ebbing-context` 段；不写标记、提醒、折叠注或状态。判定不看 preset 名字：内置标准/创造，以及任何“native 工具根 + 非 complete persona + 会话搜索可用”的自定义 preset 都正常；PTC/complete/被 restrict/缺搜索则 no-op。`/context-status` 仍可查看“不参与 + 原因”。
+- **不支持会话对模型零痕迹**：PTC、极简、聊天模式（complete persona）、自定义 complete persona、缺会话搜索时，**在正常受支持宿主上**，模型工具表里没有 `compress` / `context_map`，系统提示里没有 `ebbing-context` 段；不写标记、提醒、折叠注或状态。判定不看 preset 名字：内置标准/创造，以及任何“native 工具根 + 非 complete persona + 会话搜索可用”的自定义 preset 都正常；PTC/complete/被 restrict/缺搜索则 no-op。`/context-status` 仍可查看“不参与 + 原因”。若宿主连 `when`/`restrict` 都没有，工具可能仍可见，但 execute 会以 `host-hide-unavailable` 拒绝。
+
+0.3.0 的官方 Web 预设共有五个：**标准、聊天、创造、PTC、极简**。聊天是官方预设，和 PTC、极简同级；EC 在标准/创造及符合条件的自定义预设工作，聊天（`persona.complete`）与 PTC、极简一样不工作。
 - **两个工具 + 一条命令**：`context_map`（看当前分层结构与占用）、`compress`（执行一次压缩）、`/context-status`（只读，内容和地图一致）。
 - **键名 = 要压的那一层**：`l0` 压原文区头部 → 产物是 L1 块；`l1` 压 L1 区头部 → L2 块；`l2` 压 L2 区头部 → L3 块；`l3` 把整个 L3 区压成一块（唯一不写 `to` 的键）。
 - **`to` 只能从地图上抄**：`l0` 写轮号（`T19`），`l1` / `l2` 写该区从 1 起的块序号。写错就被拒，拒绝回执里带着刷新后的地图。
@@ -93,9 +95,9 @@ dsh plugin add "C:\path\to\dsh-ebbing-context"
 
 `keepTurns` 有一个运行时例外：当前占用达到总长线（`triggerPct`，默认 75%）时，插件临时按 0 生效，让最近几个已结束轮也进入可压范围；占用回到线下自动恢复配置值。只覆盖本次运行，不写回配置；当前轮永远不可压。
 
-**可选：关闭标准/创造模式的原生自动压缩**（`presetSync`，默认关）。开启后，插件在启动或预设重新加载时按 DSH 官方配置重建 `preset-standard` / `preset-cordis`，只额外把 `compaction-basic.auto` 设为 `false`；它镜像官方配置，所以会覆盖你对这两个预设的手改，启动或预设重新加载时继续覆盖。自定义预设不受影响。关闭开关、停用/卸载会恢复开启本功能前的状态：原来没有覆盖就回到官方预设，原来已有覆盖就恢复原覆盖；开启期间的手改也会被这次还原覆盖。直接删插件目录或离线卸载不会执行还原。需要宿主提供 `configEditor`。运行中安装/重载本插件后，`presetSync` 需重启 DSH 才生效。
+**可选：关闭标准/创造模式的原生自动压缩**（`presetSync`，默认关）。开启后，插件在启动或预设重新加载时按 DSH 官方配置重建 `preset-standard` / `preset-cordis`，只额外把 `compaction-basic.auto` 设为 `false`；它镜像官方配置的**整份 config**，所以会覆盖你对这两个预设的所有手改（包括 `auto` 以外的字段），启动或预设重新加载时继续覆盖。自定义预设不受影响；**它只写这两个 preset 行，不碰其它 profile 行（例如 `llm-*`、顶层的 `skill-filesystem`）；如果某项写在这两个 preset 的 `config.plugins` 内部，它属于目标行，会被覆盖**。检测到 `<DSH_HOME>/cordis.patch.yml` 提到这两个 preset 行、或读不出这份 home patch 时，功能直接跳过、不写全局（`preset-sync-home-patch-unsupported` / `preset-sync-home-patch-unreadable`）；因此 home patch 存在时关闭开关也不会自动还原，需先处理 home patch 或手动删这两个 profile 覆盖行。关闭开关、停用/卸载会恢复开启本功能前的状态：原来没有覆盖就回到官方预设，原来已有覆盖就恢复原覆盖；开启期间的手改也会被这次还原覆盖。直接删插件目录或离线卸载不会执行还原。需要宿主提供 `configEditor`。运行中安装/重载本插件后，`presetSync` 需重启 DSH 才生效。
 
-**例外**：PTC、极简，以及没有开启本插件所需 DSH 基础组件的自定义预设里，本插件不工作；这些预设**不要**关闭原生自动压缩，它是唯一的自动兜底。首次安装会弹一次说明，讲清默认关闭与覆盖行为，建议手动开启；该提示存在浏览器 localStorage，换浏览器或清缓存会再弹。
+**例外**：PTC、极简、聊天模式，以及没有开启本插件所需 DSH 基础组件的自定义预设里，本插件不工作；这些预设**不要**关闭原生自动压缩，它是唯一的自动兜底。首次安装会弹一次说明，讲清默认关闭与覆盖行为，建议手动开启；该提示存在浏览器 localStorage，换浏览器或清缓存会再弹。
 
 ---
 

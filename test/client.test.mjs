@@ -36,14 +36,23 @@ check('页面注意不写「细节永久丢失」', !text.includes('永久丢失
 
 // 2026-12-08 改为可选项：默认关闭；开启后镜像标准/创造，手改会被覆盖。
 check('使用注意写明选项默认关闭', text.includes('默认关闭') && text.includes('关闭标准/创造模式的原生自动压缩'))
-check('使用注意写明开启后的覆盖行为', text.includes('手改会在启动或预设重新加载时被覆盖'))
+check('使用注意写明开启后的覆盖行为', text.includes('所有手改（包括 auto 以外的字段）会在启动'))
 check('使用注意写明自定义预设不受影响', text.includes('自定义预设不受影响'))
+const zhNote = text.match(/note: `Ebbing Context 使用注意[\s\S]*?`/)?.[0] ?? ''
+const enNote = text.match(/note: `Ebbing Context note[\s\S]*?`/)?.[0] ?? ''
+check('中英使用注意都写明 home 覆盖目标不支持',
+  zhNote.includes('目标行被全局 home 配置覆盖') && enNote.includes('overridden by a global home patch'))
+const zhOption = text.match(/optionDesc: '([^']*home[^']*)'/)?.[1] ?? ''
+const enOption = text.match(/optionDesc: "([^"]*home[^"]*)"/)?.[1] ?? ''
+check('中英设置项说明都写明 home 跳过与关闭不还原',
+  zhOption.includes('检测到会直接跳过') && zhOption.includes('关闭开关也不会自动还原') &&
+    enOption.includes('when detected it skips') && enOption.includes('turning the option off does not restore'))
 check('使用注意按「基础组件」解释不工作条件',
-  text.includes('基础组件') && text.includes('PTC、极简'))
+  text.includes('基础组件') && text.includes('PTC、极简、聊天模式'))
 check('使用注意写明卸载还原边界',
   text.includes('停用或卸载') && text.includes('直接删除插件目录'))
 check('设置页有 presetSync 布尔字段', text.includes("path: ['presetSync']") && text.includes("label: '关闭标准/创造模式的原生自动压缩'"))
-check('presetSync 详情写明覆盖与还原', text.includes('会覆盖你对这两个预设的手改') && text.includes('恢复开启本功能前这两个预设的配置'))
+check('presetSync 详情写明覆盖与还原', text.includes('所有手改（包括 auto 以外的字段）') && text.includes('恢复开启本功能前这两个预设的配置'))
 check('首次安装提示用 shell.overlay 且默认关闭', text.includes("name: 'shell.overlay'") && text.includes('Ebbing Context 已安装'))
 
 // —— 双语覆盖（2026-11-09） ——
@@ -97,4 +106,4 @@ if (failed) {
   console.error(`client 文案断言 ${failed} 项失败`)
   process.exit(1)
 }
-console.log('client 文案、语言与设置页断言全部通过（31 项）')
+console.log('client 文案、语言与设置页断言全部通过（33 项）')
