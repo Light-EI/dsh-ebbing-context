@@ -17,7 +17,7 @@ The older it is, the coarser it gets — but **nothing is ever deleted**. The ra
 
 `ebbing` means "fading away": whether to compress, and how far, is the model's own decision under context pressure — not a scheduled job.
 
-> **Status**: 0.2.26 is the latest published release (2026-12-09; presetSync + first-install notice + bilingual README); the current branch is a 0.2.28 candidate containing the 0.2.27 keepTurns work and DSH 0.3.0-alpha.1 adaptation, plus DSH 0.3.0-rc.1 compatibility (alpha.1 → rc.1 has no core source changes; peer ceiling `<=0.3.0-rc.1`; projection read face falls back `getProjections` → `snapshot` → `stateOf`), not published yet. Feature-complete, all **767 tests across 16 files** green, and compaction has run on a real machine. What is missing is a **reproducible verification record** — the maps, logs and before/after comparisons were not archived. Target host: DSH 0.2.1-rc.3 ~ 0.3.0-rc.1 (compatibility ceiling 0.3.0-rc.1; newer hosts are rejected at install time). The rc.1 desktop build bundles Electron 44.11.5, whose embedded Node 24.22.3 satisfies its `^24.22.3 || >=26.13.1` engine; the PATH Node is not the runtime DSH uses for plugins, so rc.1 is not yet verified on a real host because it has not been installed and smoke-tested, not because Node blocks installation. Back up your profile first and try it in a fresh session.
+> **Status**: 0.2.28 is the latest published release (2026-12-13): DSH 0.3.0-rc.1 compatibility (peer ceiling `<=0.3.0-rc.1`; projection read face falls back `getProjections` → `snapshot` → `stateOf`), zero-trace handling for the official Chat preset, and the `presetSync` home-patch guard; it also includes the 0.2.27 keepTurns work and alpha.1 adaptation. 0.2.26 is the previous release. Feature-complete, all **767 tests across 16 files** green, and compaction has run on a real machine. What is missing is a **reproducible verification record** — the maps, logs and before/after comparisons were not archived. Target host: DSH 0.2.1-rc.3 ~ 0.3.0-rc.1 (compatibility ceiling 0.3.0-rc.1; newer hosts are rejected at install time). The rc.1 desktop build bundles Electron 44.11.5, whose embedded Node 24.22.3 satisfies its `^24.22.3 || >=26.13.1` engine; the PATH Node is not the runtime DSH uses for plugins, so rc.1 is not yet verified on a real host because it has not been installed and smoke-tested, not because Node blocks installation. Back up your profile first and try it in a fresh session.
 > Per-version changes: [CHANGELOG](https://github.com/Light-EI/dsh-ebbing-context/blob/main/CHANGELOG.md).
 
 ---
@@ -41,7 +41,7 @@ The full design (layer model, cascade, protection boundaries, configuration, hos
 
 ## Install
 
-> Published on npm (0.2.26): `dsh plugin add dsh-ebbing-context` (or `npm install dsh-ebbing-context`). The three methods below still work.
+> Published on npm (0.2.28): `dsh plugin add dsh-ebbing-context` (or `npm install dsh-ebbing-context`). The three methods below still work.
 
 **Method 1: from npm (recommended)**
 

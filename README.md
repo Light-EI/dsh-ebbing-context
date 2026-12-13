@@ -19,9 +19,9 @@
 
 ---
 
-## 状态（0.2.26 已发布；0.2.28 候选）
+## 状态（0.2.28 已发布）
 
-代码完整，测试全绿（`blocks` 143 / `callfold` 25 / `client` 33 / `client-render` 54 / `compress` 42 / `compress-e2e` 125 / `config` 28 / `imageprice` 19 / `log` 7 / `map` 61 / `mode` 25 / `preset-sync` 24 / `prestep` 125 / `scope` 7 / `state` 41 / `usage` 8，共 767 项）。**0.2.26 已发布（2026-12-09）**：新增可选 `presetSync`、首次安装中英弹窗、事务外调度器与重试。0.2.26 是线上版；当前分支是 `0.2.28` 候选（含 0.2.27 的 `keepTurns` 收口与 DSH 0.3.0-alpha.1 适配，并新增 0.3.0-rc.1 兼容：alpha.1→rc.1 无核心源码变化，peer 上限 `<=0.3.0-rc.1`，投影读口按 `getProjections` → `snapshot` → `stateOf` 回退），未发布。完整版本史见仓库 `CHANGELOG.md`。
+代码完整，测试全绿（`blocks` 143 / `callfold` 25 / `client` 33 / `client-render` 54 / `compress` 42 / `compress-e2e` 125 / `config` 28 / `imageprice` 19 / `log` 7 / `map` 61 / `mode` 25 / `preset-sync` 24 / `prestep` 125 / `scope` 7 / `state` 41 / `usage` 8，共 767 项）。**0.2.28 已发布（2026-12-13）**：新增 DSH 0.3.0-rc.1 兼容（peer 上限 `<=0.3.0-rc.1`，投影读口按 `getProjections` → `snapshot` → `stateOf` 回退）、0.3.0 官方 chat 预设的零痕迹判定，以及 `presetSync` 的 home patch 安全护栏；同时包含 0.2.27 的 `keepTurns` 收口与 alpha.1 适配。0.2.26 是上一版。完整版本史见仓库 `CHANGELOG.md`。
 
 真机上碰到过、已经修掉的三个问题：
 
@@ -31,7 +31,7 @@
 
 装的时候建议：先备份 profile；装完看插件卡片是否「运行中」；确认 `context_map` / `compress` / `/context-status` 都在；先拿新会话试，别拿长会话试。
 
-目标宿主：**DSH 0.2.1-rc.3 ~ 0.3.0-rc.1（0.2.28 候选的上限；0.2.27 只到 0.3.0-alpha.1；0.2.26 线上版本只到 0.2.3-alpha.4；0.2.22 只到 0.2.3-alpha.2，0.2.21 及更早只到 0.2.2-rc.5）**。rc.1 桌面版自带 Electron 44.11.5（内置 Node 24.22.3，满足 `^24.22.3 || >=26.13.1`），PATH 上的 Node 24.15.0 不是 DSH 插件运行时，不能用它判断能否安装；rc.1 尚未真机冒烟。alpha.4 起 `Session` 接口不再声明 `log`，插件走 `snapshotEvents()` 兜底；alpha.1 把投影读口从 `snapshot()` 改名为 `getProjections()`，插件按 `getProjections` → `snapshot` → `stateOf` 回退；rc.1 相对 alpha.1 的 21 个提交没有改这些核心源码，**rc.1 本身没有新增运行时适配**；`ctx.emit`/`Session.create` 未使用。**0.2.26 的零痕迹闸门在 rc.4/rc.5 走 `when`、alpha.4/alpha.1/rc.1 走 `restrict`；这些分支均无真机。** §5.3 四项受控冒烟仍待逐项留证。宿主再出新版后要先核对再升插件，否则会被兼容性闸门拒绝安装（`0.3.0` 正式版及更新版本算新版，会被拒；`0.2.2`/`0.2.2-rc.6` 仍落在带 prerelease 的区间内，会被放行）。
+目标宿主：**DSH 0.2.1-rc.3 ~ 0.3.0-rc.1（0.2.28 的上限；0.2.27 只到 0.3.0-alpha.1；0.2.26 线上版本只到 0.2.3-alpha.4；0.2.22 只到 0.2.3-alpha.2，0.2.21 及更早只到 0.2.2-rc.5）**。rc.1 桌面版自带 Electron 44.11.5（内置 Node 24.22.3，满足 `^24.22.3 || >=26.13.1`），PATH 上的 Node 24.15.0 不是 DSH 插件运行时，不能用它判断能否安装；rc.1 尚未真机冒烟。alpha.4 起 `Session` 接口不再声明 `log`，插件走 `snapshotEvents()` 兜底；alpha.1 把投影读口从 `snapshot()` 改名为 `getProjections()`，插件按 `getProjections` → `snapshot` → `stateOf` 回退；rc.1 相对 alpha.1 的 21 个提交没有改这些核心源码，**rc.1 本身没有新增运行时适配**；`ctx.emit`/`Session.create` 未使用。**0.2.26 的零痕迹闸门在 rc.4/rc.5 走 `when`、alpha.4/alpha.1/rc.1 走 `restrict`；这些分支均无真机。** §5.3 四项受控冒烟仍待逐项留证。宿主再出新版后要先核对再升插件，否则会被兼容性闸门拒绝安装（`0.3.0` 正式版及更新版本算新版，会被拒；`0.2.2`/`0.2.2-rc.6` 仍落在带 prerelease 的区间内，会被放行）。
 
 ---
 
@@ -52,7 +52,7 @@
 
 ## 安装
 
-**npm 已上架（0.2.26）**：`dsh plugin add dsh-ebbing-context`，或 `npm i -g dsh-ebbing-context` 后从源码目录安装。下面三种方式都可用。
+**npm 已上架（0.2.28）**：`dsh plugin add dsh-ebbing-context`，或 `npm i -g dsh-ebbing-context` 后从源码目录安装。下面三种方式都可用。
 
 **方式零（npm）**
 
