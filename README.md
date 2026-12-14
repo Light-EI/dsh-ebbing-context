@@ -19,9 +19,9 @@
 
 ---
 
-## 状态（0.2.29 候选，0.2.28 已发布）
+## 状态（0.2.29 已发布）
 
-代码完整，测试全绿（`blocks` 143 / `callfold` 25 / `client` 33 / `client-render` 54 / `compress` 42 / `compress-e2e` 125 / `config` 28 / `imageprice` 19 / `log` 7 / `map` 61 / `mode` 25 / `preset-sync` 24 / `prestep` 125 / `scope` 7 / `state` 41 / `usage` 8，共 767 项）。**0.2.29 是未发布候选**：新增 DSH 0.3.0-rc.2 源码级兼容（peer 上限 `<=0.3.0-rc.2`）；rc.2 相对 rc.1 的 68 个提交里，EC 消费的 24 个 package 与 4 个 vendor src 只有 `agent-loop` 的废弃 `agents` 配置警告和 5 处注释/文档路径变化，**没有新增运行时适配**。**0.2.28 已发布（2026-12-13）**：新增 DSH 0.3.0-rc.1 兼容（投影读口按 `getProjections` → `snapshot` → `stateOf` 回退）、0.3.0 官方 chat 预设的零痕迹判定，以及 `presetSync` 的 home patch 安全护栏；同时包含 0.2.27 的 `keepTurns` 收口与 alpha.1 适配。0.2.27 已并入 0.2.28。完整版本史见仓库 `CHANGELOG.md`。
+代码完整，测试全绿（`blocks` 143 / `callfold` 25 / `client` 33 / `client-render` 54 / `compress` 42 / `compress-e2e` 125 / `config` 28 / `imageprice` 19 / `log` 7 / `map` 61 / `mode` 25 / `preset-sync` 24 / `prestep` 125 / `scope` 7 / `state` 41 / `usage` 8，共 767 项）。**0.2.29 已发布（2026-12-14）**：新增 DSH 0.3.0-rc.2 源码级兼容（peer 上限 `<=0.3.0-rc.2`）；rc.2 相对 rc.1 的 68 个提交里，EC 消费的 24 个 package 与 4 个 vendor src 只有 `agent-loop` 的废弃 `agents` 配置警告和 5 处注释/文档路径变化，**没有新增运行时适配**。**0.2.28 是上一版（2026-12-13）**：新增 DSH 0.3.0-rc.1 兼容（投影读口按 `getProjections` → `snapshot` → `stateOf` 回退）、0.3.0 官方 chat 预设的零痕迹判定，以及 `presetSync` 的 home patch 安全护栏；同时包含 0.2.27 的 `keepTurns` 收口与 alpha.1 适配。0.2.27 已并入 0.2.28。完整版本史见仓库 `CHANGELOG.md`。
 
 真机上碰到过、已经修掉的三个问题：
 
@@ -52,7 +52,7 @@
 
 ## 安装
 
-**npm 已上架（0.2.28）**：`dsh plugin add dsh-ebbing-context`，或 `npm i -g dsh-ebbing-context` 后从源码目录安装。下面三种方式都可用。
+**npm 已上架（0.2.29）**：`dsh plugin add dsh-ebbing-context`，或 `npm i -g dsh-ebbing-context` 后从源码目录安装。下面三种方式都可用。
 
 **方式零（npm）**
 
