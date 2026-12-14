@@ -1,3 +1,20 @@
+# 0.2.29 — 适配 DSH 0.3.0-rc.2
+
+## 兼容性
+
+- **兼容上限**：DSH `0.3.0-rc.2`（`>=0.2.1-rc.3 <=0.3.0-rc.2`）。0.3.0 正式版及更新版本会被兼容性闸门拒绝；升级宿主前先核对并更新插件上限。
+- `0.3.0-rc.2` 相对 `0.3.0-rc.1` 共 68 个提交；只涉及 `agent-loop` 对废弃 `agents` 配置的警告与注释/文档路径变化，**没有新增运行时适配**。
+- rc.1/rc.2 桌面版自带 Electron 44.11.5（内置 Node 24.22.3），满足其 `^24.22.3 || >=26.13.1` 引擎门槛；PATH 上的 Node 不是 DSH 插件运行时。rc.1 已实装并跑通地图/真实压缩/presetSync 写入；rc.2 尚未真机冒烟，本版只到源码级适配。
+
+## 宿主适配
+
+- Computer Use 内置配置、CUA profile 迁移、会话面板展开与 `cua-mcp` 模板不改变 EC 的工具、提示、会话事件或 presetSync 接缝；EC 不声明也不读取 `agent-loop.agents`。
+
+## 文档与测试
+
+- 中英 README 补齐 rc.2 兼容上限与 rc.1/rc.2 真机边界。
+- 测试 16 个文件 / 767 项；`check-docs` 全绿。
+
 # 0.2.28 — 适配 DSH 0.3.0-rc.1、chat 预设与 presetSync 安全护栏
 
 ## 兼容性
@@ -778,4 +795,3 @@
 - 包名 `dsh-ebbing-context`，`publishConfig.access: public`；`private` 已去掉，`prepublishOnly` 会先跑语法检查与全部测试。
 - `npm run pack` 生成 `dist/dsh-ebbing-context-0.1.0.tgz`；打 `v*` 标签时 CI 自动打包并挂到 Release，配了 `NPM_TOKEN` 才顺带 `npm publish`。
 - 目前**没有发到 npm、也没有建正式 Release**：等真机验证过再上架。
-
