@@ -4,7 +4,7 @@
 内部开发用的完整规范不对外发布。
 
 - 插件名：`dsh-ebbing-context`
-- 宿主：DeepSeek Harness（cordis 插件体系）；兼容 `0.2.1-rc.3 ~ 0.3.0-rc.2`（上限即已核对版本，升级宿主前要先核对并更新插件上限）
+- 宿主：DeepSeek Harness（cordis 插件体系）；兼容 `0.2.1-rc.3 ~ 0.3.0-rc.3`（上限即已核对版本，升级宿主前要先核对并更新插件上限）
 - 状态：真机上跑通过压缩；没有可复现的验证记录（安装与验证步骤见 README）
 
 ---
@@ -125,7 +125,7 @@ Ebbing Context 做后者，并坚持一条：**摘要正文永远由模型写**�
 
 不是所有会话都能安全分层：PTC 展示、`complete` persona、或宿主没有按事件号读回能力时，插件在这些会话里**不留下任何痕迹**——`compress` / `context_map` 对模型不可见，Ebbing Context 系统提示段为空，轮内/收尾/超窗钩子与命令全部 no-op，不写轮次标记、提醒或状态。
 
-0.3.0 的官方 Web 预设共有五个：标准、聊天、创造、PTC、极简。聊天（`persona.complete`）与 PTC、极简同级；EC 在标准/创造及符合条件的自定义预设工作，在聊天、PTC、极简不工作。判定按能力而不是按 preset 名字：native 工具根、非 complete persona、EC 未被 restrict、会话搜索可用，四条都满足才参与；否则零痕迹。若宿主连 `when` / `restrict` 都没有，工具可能仍可见，但 `execute` 以 `host-hide-unavailable` 拒绝。
+0.3.0 的官方 Web 预设共有五个：标准、聊天、创造、PTC、极简。聊天（`persona.complete`）与 PTC、极简同级；EC 在标准/创造及符合条件的自定义预设工作，在聊天、PTC、极简不工作。判定按能力而不是按 preset 名字：native 工具根、非 complete persona、EC 未被 restrict、会话搜索可用，四条都满足才参与；否则零痕迹。0.3.0-rc.3 起官方聊天模式的 native 工具表只放行 `web_search` / `web_fetch`，EC 的两个工具不在其中，零痕迹判定先走 `tools-missing`；这仍是能力判定，不按 preset 名硬编码。若宿主连 `when` / `restrict` 都没有，工具可能仍可见，但 `execute` 以 `host-hide-unavailable` 拒绝。
 
 判断在 `agent/created` 做一次，按 agent 缓存；探测只看工具声明与提示段，不带会话或步参数。支持 `when` 的宿主从第一步起隐藏工具；没有 `when` 的宿主用 agent 级工具限制。`systemPrompt` 是加载必需项，缺了插件不加载；`session_event_read` 是唯一取回硬条件，`session_event_search` 只是加分项。
 

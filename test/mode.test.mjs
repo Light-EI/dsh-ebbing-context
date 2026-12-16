@@ -103,8 +103,8 @@ await check('PTC：工具只有 run_code 时判 ptc-presentation，工具隐藏�
   assert.match(modeReasonText(mode.reason), /PTC/)
 })
 
-await check('chat 官方 preset 的 complete persona：EC 段被拿掉时判 prompt-suppressed', async () => {
-  // chat.patch.yml 的 persona.complete=true；用同一形状钉住第五个官方 preset 的零痕迹路径。
+await check('complete persona 且 EC 工具仍可见：EC 段被拿掉时判 prompt-suppressed', async () => {
+  // 自定义 complete persona（没有 native allow 限制）时，工具先通过，随后因段缺失判 prompt-suppressed。
   const assemble = makePrompt(() => ({ tools: EC_TOOLS, sections: [{ name: 'minimal' }] }))
   const ctx = makeCtx({ tools: { resolve() {}, register() {} }, prompt: assemble })
   const gate = createModeGate({ ctx, config: cfg(), log: () => {} })
@@ -114,6 +114,36 @@ await check('chat 官方 preset 的 complete persona：EC 段被拿掉时判 pro
   assert.equal(mode.works, false)
   assert.equal(mode.reason, 'prompt-suppressed')
   assert.equal(gate.works(agent), false)
+})
+
+await check('rc.3 官方 chat 的 native allow 只放行 web 工具：先判 tools-missing', async () => {
+  // rc.3 chat.patch.yml 的 tool-registry-native allow 只有 web_search/web_fetch；
+  // rc.3 的真实工具面有 getAll/restrict、无 resolve，走 legacy 分支，用 getAll 抓出的
+  // 快照判据。快照里没有 EC 两工具，因此还没到 sections 判据就已 no-op。
+  let snapshotReads = 0
+  let restrictCalls = 0
+  const assemble = makePrompt(() => ({
+    tools: [{ name: 'web_search' }, { name: 'web_fetch' }],
+    sections: [{ name: 'minimal' }],
+  }))
+  const ctx = makeCtx({
+    tools: {
+      getAll() { snapshotReads += 1; return [{ name: 'web_search' }, { name: 'web_fetch' }] },
+      register() {},
+      restrict() {},
+    },
+    prompt: assemble,
+  })
+  const gate = createModeGate({ ctx, config: cfg(), log: () => {} })
+  const agent = makeAgent('chat-rc3', () => { restrictCalls += 1; return () => {} })
+
+  const mode = await gate.ensure(agent)
+  assert.equal(mode.works, false)
+  assert.equal(mode.reason, 'tools-missing')
+  assert.equal(gate.works(agent), false)
+  assert.equal(gate.promptText({ agent }, () => 'PROMPT'), '')
+  assert.equal(snapshotReads, 1, 'rc.3 的 legacy 分支应从 getAll 快照取工具名')
+  assert.equal(restrictCalls, 1, 'legacy rc.3 不支持 chat，应装上 restrict 隐藏工具')
 })
 
 await check('缺会话搜索：默认 no-op；requireSessionQuery=false 时 works', async () => {
