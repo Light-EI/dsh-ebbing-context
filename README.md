@@ -19,9 +19,9 @@
 
 ---
 
-## 状态（0.2.31 候选，0.2.30 已发布）
+## 状态（0.2.31 已发布）
 
-代码完整，测试全绿（`blocks` 143 / `callfold` 25 / `client` 33 / `client-render` 54 / `compress` 42 / `compress-e2e` 125 / `config` 28 / `imageprice` 19 / `log` 7 / `map` 61 / `mode` 26 / `preset-sync` 24 / `prestep` 125 / `scope` 7 / `state` 41 / `usage` 8，共 768 项）。**0.2.31 是未发布候选**：新增 DSH 0.3.0-rc.4 源码级兼容（peer 上限 `<=0.3.0-rc.4`）；rc.4 相对 rc.3 只有 4 个提交；宿主 Bash 工具执行时支持省略 `description`（模型 schema 仍要求），并同步终端卡片展示与测试，EC 不消费 tool-bash/ui-tool，运行时代码未变。**0.2.30 是最新已发布版本（2026-12-16）**：新增 DSH 0.3.0-rc.3 源码级兼容（peer 上限 `<=0.3.0-rc.3`）；rc.3 把官方 chat 的 native tool registry 收紧为只放行 `web_search`/`web_fetch`，EC 的两个工具不进入其装配结果，零痕迹路径先判 `tools-missing`（仍 no-op、无写入）；EC 消费的其余接缝未变。**0.2.29 是上一版（2026-12-14）**：新增 DSH 0.3.0-rc.2 兼容（peer 上限 `<=0.3.0-rc.2`），无运行时代码改动；**0.2.28 是更早一版（2026-12-13）**：rc.1 兼容、chat 零痕迹判定与 `presetSync` home patch 安全护栏，包含 0.2.27 的 `keepTurns` 收口与 alpha.1 适配。完整版本史见仓库 `CHANGELOG.md`。
+代码完整，测试全绿（`blocks` 143 / `callfold` 25 / `client` 33 / `client-render` 54 / `compress` 42 / `compress-e2e` 125 / `config` 28 / `imageprice` 19 / `log` 7 / `map` 61 / `mode` 26 / `preset-sync` 24 / `prestep` 125 / `scope` 7 / `state` 41 / `usage` 8，共 768 项）。**0.2.31 已发布（2026-12-18）**：新增 DSH 0.3.0-rc.4 源码级兼容（peer 上限 `<=0.3.0-rc.4`）；rc.4 相对 rc.3 只有 4 个提交；宿主 Bash 工具执行时支持省略 `description`（模型 schema 仍要求），并同步终端卡片展示与测试，EC 不消费 tool-bash/ui-tool，运行时代码未变。**0.2.30 是上一版（2026-12-16）**：新增 DSH 0.3.0-rc.3 源码级兼容（peer 上限 `<=0.3.0-rc.3`）；rc.3 把官方 chat 的 native tool registry 收紧为只放行 `web_search`/`web_fetch`，EC 的两个工具不进入其装配结果，零痕迹路径先判 `tools-missing`（仍 no-op、无写入）；EC 消费的其余接缝未变。**0.2.29 是更早一版（2026-12-14）**：新增 DSH 0.3.0-rc.2 兼容（peer 上限 `<=0.3.0-rc.2`），无运行时代码改动；**0.2.28 是更早一版（2026-12-13）**：rc.1 兼容、chat 零痕迹判定与 `presetSync` home patch 安全护栏，包含 0.2.27 的 `keepTurns` 收口与 alpha.1 适配。完整版本史见仓库 `CHANGELOG.md`。
 
 真机上碰到过、已经修掉的三个问题：
 
@@ -52,7 +52,7 @@
 
 ## 安装
 
-**npm 已上架（0.2.30）**：`dsh plugin add dsh-ebbing-context`，或 `npm i -g dsh-ebbing-context` 后从源码目录安装。下面三种方式都可用。
+**npm 已上架（0.2.31）**：`dsh plugin add dsh-ebbing-context`，或 `npm i -g dsh-ebbing-context` 后从源码目录安装。下面三种方式都可用。
 
 **方式零（npm）**
 
