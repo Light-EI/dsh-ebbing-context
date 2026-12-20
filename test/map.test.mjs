@@ -131,10 +131,11 @@ check('子代理两种场景的须知同一条（轮首/到线行为一致）',
   sceneText('sub-start') === sceneText('sub-line') && /子代理的压缩只为腾地方/.test(sceneText('sub-start')))
 // 用户要求（2026-11-09）：地图不能再给「可写 to=T124–T130」这种可照抄形态——模型会把它整个抄进 to。
 // 改成「可写 to 的轮号：T124…T130」，并明确「写哪个号就压到哪个号」。
-// 用户裁定（2026-11-09）：不写"没有理由就写最老的号"（没理由就该不压）、不写"没有把握就取小的"
-// （模型没把握时压小的也可能是错的）；规则只说"压已经完成的部分"。
-check('压缩须知：最大号只是上界，要压就压已经完成的部分',
-  /地图列出的最大号只是上界/.test(text) && /要压就压已经完成的部分/.test(text)
+// 用户定稿：压不压看“可预见未来是否还需要”，旧块自身已闭环不等于当前任务不再需要。
+check('压缩须知：最大号只是上界，要压就压在可预见未来不再需要的部分',
+  /地图列出的最大号只是上界/.test(text) && /要压就压在可预见未来不再需要的部分/.test(text)
+    && /自身已经闭环、但正在推进的任务还要用到的，也留着/.test(text)
+    && !/要压就压已经完成的部分/.test(text)
     && !/没有理由就写最老的号/.test(text) && !/没有把握就取小的/.test(text) && !/先压一小段/.test(text))
 check('地图的 to 写法不再给出可照抄的区间（l0 用「可写 to 的轮号：T1…T2」，l1/l2 用「可写 to 的序号：1…N」）',
   !/可写 to=T\d+–T\d+/.test(text) && !/可写 to=1–\d+/.test(text))
@@ -151,9 +152,12 @@ const ckSession = {
 const ckText = renderMap({ sessions: { get: () => ckSession }, get: (n) => (n === 'sessionProjections' ? { stateOf: () => ({ turns: [] }) } : null) }, agent, config, usage).text
 check('来历不明的检查点已按原文处理：地图说明它不是块、会跟着原文一起被压走', /来历不明的压缩摘要/.test(ckText), ckText.slice(0, 700))
 // 压不动时不能再出现「前 N 块」这种半截话：N 该由插件算好，不该让模型猜。
-// 有可压范围就写真实区间（压 L1 区最老的 1–3 块），没有就写「一段」。
+// 不可压时 l1/l2 只写暂不可用；「从…层最老块起压到 to 对应的块」只在可压分支出现。
 check('可压位置里不出现「前 N 块」这种没算好的占位说法', !/前 N 块/.test(text), text.slice(0, 600))
-check('l1/l2 可压时直接写真实区间或「一段」', /l1\s+压 L1 区最老的(\s+\d+–\d+ 块|一段)/.test(text) && /l2\s+压 L2 区最老的(\s+\d+–\d+ 块|一段)/.test(text), text.slice(0, 700))
+check('l1/l2/l3 不可压时只写暂不可用，不叠前缀/冒号',
+  /^l1  暂不可用：L1 区不足 2 块/m.test(text) && /^l2  暂不可用：L2 区不足 2 块/m.test(text)
+    && /^l3  暂不可用：L3 区为空/m.test(text)
+    && !/^l[12]  从 L[12] 层最老块起/m.test(text) && !/^l3  整区（不写 to）：暂不可用/m.test(text), text.slice(0, 700))
 
 // 缺轮必须在地图上说出来：否则模型只看到「最多压到 T1」却不知道为什么，
 // 会以为插件坏了（设计约束：准确保上限，但要让模型知道原因）。
@@ -199,7 +203,7 @@ check('可写轮号不含缺轮号（T3 缺 → 上界退到 T2）',
 {
   const l0Line = longGapText.split('\n').find((l) => l.startsWith('l0')) || ''
   check('l0 行的括号里说明"只压已经收尾的、还在推进的留着"',
-    /可写 to 的轮号：T\d+(?:…T\d+)?（[^）]*只压已经收尾、结果已落地的内容，还在推进或接下来还要用的留着[^）]*）/.test(l0Line),
+    /可写 to 的轮号：T\d+(?:…T\d+)?（[^）]*只压已经收尾、结果已落地的内容；但正在推进任务需要的重要内容，即便自身已经闭环，也需要留下[^）]*）/.test(l0Line),
     l0Line.slice(0, 700))
 }
 
@@ -307,8 +311,7 @@ check('这句提示只许出现一次（曾因两处拼接写成两遍）', (orp
   const l1Line = (tinyText.split('\n').find((line) => line.startsWith('l1 ')) || '')
   check('L1 只有小块时地图写清"盖不住改写开销"', /盖不住一块的最小产物成本/.test(l1Line), l1Line)
   check('L1 只有小块时不再给出可写 to', !/可写 to 的序号/.test(l1Line), l1Line)
-  // 可压的时候必须把"还剩多少预算留给摘要+标题"写出来（设计意图回归修复：150 当阈值两头都漏，
-  // 改成"给两端的事实"）。
+  // 可压时必须把摘要正文上限、摘要+标题预算和差额公式写出来（设计意图回归修复 的预算口径）。
   {
     const bigNodes = [1, 2, 3]
     const bigBlock = (i) => ({
@@ -320,7 +323,8 @@ check('这句提示只许出现一次（曾因两处拼接写成两遍）', (orp
     const bigSession = { surface: { nodes: bigNodes }, deriveMessages: () => bigMsgs, requestContext: () => ({ contextWindow: 200000 }), requestHeader: () => ({ config: { maxTokens: 8000 } }) }
     const bigCtx = { sessions: { get: () => bigSession }, get: (name) => (name === 'sessionProjections' ? { stateOf: () => ({ turns: [{ turn: 1, seq: 9 }, { turn: 2, seq: 49 }] }) } : null) }
     const bigLine = (renderMap(bigCtx, agent, config, usage).text.split('\n').find((line) => line.startsWith('l1 ')) || '')
-    check('L1 可压时写出"摘要+标题合计不超过 N token"', /摘要\+标题合计不超过 \d+ token 才过收益校验/.test(bigLine) && !/摘要正文不超过/.test(bigLine), bigLine)
+    check('L1 可压时同时写出正文上限与"摘要+标题合计不超过 N token"',
+      /可压段合计 \d+ token，摘要正文不超过 2000（L2 单块上限），摘要\+标题合计不超过 \d+ token 才过收益校验（= 实际压到的块合计 − 139）/.test(bigLine), bigLine)
   }
   // 收益预算超过产物层单块上限时，必须把上限也写出来：压 l1 的产物是 L2 块、上限 2000，
   // 只写"≤ 5406"会给出一个模型根本写不出来的数（2026-11-09 用户问"会不会诱导一压到底"时核出）。
@@ -334,10 +338,11 @@ check('这句提示只许出现一次（曾因两处拼接写成两遍）', (orp
     const hugeSession = { surface: { nodes: [1, 2, 3, 4] }, deriveMessages: () => hugeMsgs, requestContext: () => ({ contextWindow: 200000 }), requestHeader: () => ({ config: { maxTokens: 8000 } }) }
     const hugeCtx = { sessions: { get: () => hugeSession }, get: (name) => (name === 'sessionProjections' ? { stateOf: () => ({ turns: [{ turn: 1, seq: 9 }, { turn: 2, seq: 49 }] }) } : null) }
     const hugeLine = (renderMap(hugeCtx, agent, config, usage).text.split('\n').find((line) => line.startsWith('l1 ')) || '')
-    check('收益预算超过产物层上限时，地图把单块上限也写出来',
-      /摘要正文不超过 2000（L2 单块上限）/.test(hugeLine) && /摘要\+标题合计不超过 \d+ token 才过收益校验/.test(hugeLine), hugeLine)
+    check('收益预算超过产物层上限时，地图仍把单块上限与差额公式写出来',
+      /摘要正文不超过 2000（L2 单块上限）/.test(hugeLine) && /摘要\+标题合计不超过 \d+ token 才过收益校验（= 实际压到的块合计 − 139）/.test(hugeLine)
+        && /选更短的 to 时按此式重算/.test(hugeLine), hugeLine)
   }
-  // to=1 的预算同样要按产物层上限截断（回归修复，实际 L2 上限 2000）。
+  // 首块很大时仍统一给出产物层上限与差额公式（不再单独列 to=1 的预算）。
   {
     const bigFirst = (i, n) => ({
       role: 'user',
@@ -348,8 +353,10 @@ check('这句提示只许出现一次（曾因两处拼接写成两遍）', (orp
     const session = { surface: { nodes: [1, 2, 3, 4] }, deriveMessages: () => msgs, requestContext: () => ({ contextWindow: 200000 }), requestHeader: () => ({ config: { maxTokens: 8000 } }) }
     const ctx = { sessions: { get: () => session }, get: (name) => (name === 'sessionProjections' ? { stateOf: () => ({ turns: [{ turn: 1, seq: 9 }, { turn: 2, seq: 49 }] }) } : null) }
     const line = (renderMap(ctx, agent, config, usage).text.split('\n').find((l) => l.startsWith('l1 ')) || '')
-    check('to=1 的预算也按产物层上限截断（首块很大时不承诺写不出来的数）',
-      /to=1 只并最老的一块（\d+ token，够改写开销；摘要\+标题 ≤ 2000）/.test(line) && /摘要正文不超过 2000/.test(line), line)
+    check('首块很大时仍统一写产物层上限与差额公式，不再单列 to=1 的成本句',
+      /可写 to 的序号：1…2/.test(line) && /摘要正文不超过 2000（L2 单块上限）/.test(line)
+        && /摘要\+标题合计不超过 \d+ token 才过收益校验（= 实际压到的块合计 − 139）/.test(line)
+        && !/to=1 只并最老的一块/.test(line), line)
   }
 }
 
@@ -363,7 +370,9 @@ check('这句提示只许出现一次（曾因两处拼接写成两遍）', (orp
   const sess = { surface: { nodes: [1, 2, 3] }, deriveMessages: () => msgs, requestContext: () => ({ contextWindow: 200000 }), requestHeader: () => ({ config: { maxTokens: 8000 } }) }
   const c = { sessions: { get: () => sess }, get: (name) => (name === 'sessionProjections' ? { stateOf: () => ({ turns: [{ turn: 1, seq: 9 }, { turn: 2, seq: 49 }] }) } : null) }
   const line = (renderMap(c, agent, config, usage).text.split('\n').find((l) => l.startsWith('l1 ')) || '')
-  check('只有 2 块时可写序号写单值 1，不写 1…1', /可写 to 的序号：1（该区共 2 块/.test(line) && !/1…1/.test(line), line)
+  check('只有 2 块时可写序号写单值 1，不写 1…1，也不重复 to=1 或 1–1 块',
+    /可写 to 的序号：1（该区共 2 块/.test(line) && !/1…1/.test(line) && !/to=1/.test(line)
+      && !/1–1 块/.test(line) && !/选更短的 to/.test(line), line)
 }
 
 // 只有 2 块且首块不够地板时：必须走"暂不可用"，绝不能拼出 `to=2–1`（回归修复）。
@@ -393,8 +402,78 @@ check('这句提示只许出现一次（曾因两处拼接写成两遍）', (orp
   const c = { sessions: { get: () => sess }, get: (name) => (name === 'sessionProjections' ? { stateOf: () => ({ turns: [{ turn: 1, seq: 9 }, { turn: 2, seq: 49 }, { turn: 3, seq: 99 }] }) } : null) }
   const line = (renderMap(c, agent, config, usage).text.split('\n').find((l) => l.startsWith('l1 ')) || '')
   check('首块不够开销时表头写「可写 to 的序号：2」而不是 1…2', /可写 to 的序号：2（to=1 单独不可行）/.test(line) && !/2…2/.test(line), line)
-  check('并且逐个 to 说清 to=1 单独写必被拒', /to=1 只并最老的一块/.test(line) && /必被拒/.test(line), JSON.stringify(line))
+  check('首块不够开销时不再补 to=1 的成本句，仍给实际段的差额公式',
+    !/to=1 只并最老的一块/.test(line) && /实际压到的块合计 − 139/.test(line), line)
 }
+
+// l1/l2 共用一套事实模板，l3 只报整区预算。此前夹具只有 L1，L2/L3 的行文与
+// “摘要正文不超过 …（L3 单块上限）”之前没有直接断言，这次一并钉住。
+{
+  const mk = (tier, i) => ({
+    role: 'user',
+    source: { kind: 'compact-checkpoint' },
+    content: [{ type: 'text', text: `〔${tier}｜T${i + 1}–T${i + 1}｜ev ${10 + i}–${20 + i}〕${tier} 块${i + 1}\n` + '摘'.repeat(400) }],
+  })
+  const renderTier = (tier, count, cfg = config) => {
+    const nodes = Array.from({ length: count + 1 }, (_, i) => 10 + i * 10)
+    const msgs = [{ role: 'system', content: [{ type: 'text', text: 'sys' }] },
+      ...Array.from({ length: count }, (_, i) => mk(tier, i))]
+    const sess = {
+      surface: { nodes },
+      deriveMessages: () => msgs,
+      requestContext: () => ({ contextWindow: 200000 }),
+      requestHeader: () => ({ config: { maxTokens: 8000 } }),
+    }
+    const c = { sessions: { get: () => sess }, get: () => null }
+    return renderMap(c, agent, cfg, usage).text
+  }
+
+  const l2Line = (renderTier('L2', 2).split('\n').find((line) => line.startsWith('l2 ')) || '')
+  const l2Facts = l2Line.match(/可压段合计 (\d+) token，摘要正文不超过 5000（L3 单块上限），摘要\+标题合计不超过 (\d+) token 才过收益校验（= 实际压到的块合计 − 139）/)
+  check('L2 用同一事实模板：从 L2 层最老块到 to，范围、正文上限与差额公式齐全，不列两端例',
+    /^l2  从 L2 层最老块起压到 to 对应的块为止 -> 可写 to 的序号：1（该区共 2 块；to 只写一个序号、别写成区间）。/.test(l2Line)
+      && !!l2Facts && Number(l2Facts[2]) === Number(l2Facts[1]) - 139
+      && !/to=1|产物是新的 L3 块|1 最老|最后一块不能压|选更短的 to/.test(l2Line), l2Line)
+
+  // 差额公式的 floor 必须来自 productFloor(key, config)：关掉会话搜索要求后 l1 地板从 139 变 129。
+  const noQueryL1 = (renderTier('L1', 2, { ...config, requireSessionQuery: false }).split('\n').find((line) => line.startsWith('l1 ')) || '')
+  const noQueryFacts = noQueryL1.match(/可压段合计 (\d+) token，摘要正文不超过 2000（L2 单块上限），摘要\+标题合计不超过 (\d+) token 才过收益校验（= 实际压到的块合计 − (\d+)）/)
+  check('差额公式的地板动态取 productFloor（requireSessionQuery=false 时为 129）',
+    !!noQueryFacts && Number(noQueryFacts[3]) === 129 && Number(noQueryFacts[2]) === Number(noQueryFacts[1]) - 129, noQueryL1)
+
+  const l3Line = (renderTier('L3', 2).split('\n').find((line) => line.startsWith('l3 ')) || '')
+  const l3Facts = l3Line.match(/^l3  整区（不写 to）：现在有 2 块，可压。可压段合计 (\d+) token，摘要正文不超过 5000（L3 单块上限），摘要\+标题合计不超过 (\d+) token 才过收益校验。$/)
+  check('L3 可压行只报整区合计、L3 上限与预算（预算 = 合计 − 141），不再复述“压成一块”',
+    !!l3Facts && Number(l3Facts[2]) === Number(l3Facts[1]) - 141 && !/把整个 L3 区压成一块/.test(l3Line), l3Line)
+}
+
+// l0 最早一轮自己不到 240（提醒门槛）时，仍给近端事实并走同一条“写到上限…”最大号句。
+{
+  const lowMsgs = [
+    { role: 'system', content: [{ type: 'text', text: 'sys' }] },
+    { role: 'user', content: [{ type: 'text', text: 'T1 短问题' }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'T1 短回答' }] },
+    { role: 'user', content: [{ type: 'text', text: 'T2 长问题 ' + '原'.repeat(500) }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'T2 长回答 ' + '答'.repeat(500) }] },
+    { role: 'user', content: [{ type: 'text', text: 'T3 当前轮' }] },
+  ]
+  const lowSession = {
+    surface: { nodes: [5, 10, 11, 20, 21, 30] },
+    deriveMessages: () => lowMsgs,
+    requestContext: () => ({ contextWindow: 100000 }),
+    requestHeader: () => ({ config: { maxTokens: 8000 } }),
+  }
+  const lowCtx = {
+    sessions: { get: () => lowSession },
+    get: (name) => (name === 'sessionProjections'
+      ? { stateOf: () => ({ turns: [{ turn: 1, seq: 10 }, { turn: 2, seq: 20 }, { turn: 3, seq: 30 }] }) }
+      : null),
+  }
+  const lowLine = (renderMap(lowCtx, agent, config, usage).text.split('\n').find((l) => /^l0/.test(l)) || '')
+  check('l0 最早一轮低于提醒门槛时仍写近端事实，最大号句与正常分支相同',
+    /最早那一轮（T1）单独是 \d+ token（240 是整段的叫醒门槛，不管单轮；能不能压要看地板 153）；写到上限 T2 的后果是将压完整段（合计 \d+ token），细节只留在摘要里/.test(lowLine), lowLine)
+}
+
 // 240 是提醒门槛，不是压不动的硬边界：地图不能说「压完不会比原样更小」。
 {
   const msgs = [
@@ -455,6 +534,8 @@ check('这句提示只许出现一次（曾因两处拼接写成两遍）', (orp
     /keepTurns 本步按 0 生效/.test(overText) && /已达到总长线 75%/.test(overText) && /配置是 2/.test(overText), overText.slice(0, 900))
   check('自动降 0 后最近已结束轮进入可写范围（当前轮仍不出现）',
     /可写 to 的轮号：T1/.test(overText) && /T1…T2/.test(overText) && !/可写 to 的轮号：[^（]*T3/.test(overText), overText.split('\n').filter((l) => /^l0/.test(l)).join('\n'))
+  check('l0 最大号只讲后果：写到上限会把整段压完整，保留两端成本事实',
+    /T1 单独是 \d+ token；写到上限 T2 的后果是将压完整段（合计 \d+ token），细节只留在摘要里/.test(overText), overText.split('\n').find((l) => /^l0/.test(l)) || '')
   check('运行时覆盖不写回配置', autoCfg.keepTurns === 2)
   const ratioOnly = renderMap(autoCtx, agent, autoCfg, { ratio: 0.8 }).text
   check('只有 ratio 没有 used/budget 时，降 0 说明不渲染占位 em dash',
