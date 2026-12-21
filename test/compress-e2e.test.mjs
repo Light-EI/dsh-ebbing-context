@@ -26,7 +26,7 @@
 
 import { apply, RECEIPT_CONTINUE_LINE, RECEIPT_STOP_LINE } from '../index.js'
 import { runCompress } from '../lib/compress.js'
-import { readZones, openCompaction } from '../lib/blocks.js'
+import { parseHeader, readZones, openCompaction } from '../lib/blocks.js'
 import { issue } from '../lib/license.js'
 import { DEFAULTS } from '../lib/config.js'
 import { messageTokens } from '../lib/tokens.js'
@@ -95,10 +95,16 @@ function fakeSession() {
 
   const msgOf = (event) => {
     if (!event || typeof event !== 'object') return null
-    if (event.type === 'user/message' || event.type === 'system/message') return event.data || null
-    if (event.type === 'assistant/message' || event.type === 'tool/result') {
-      return (event.data && event.data.message) || null
+    if (event.type === 'user/message') return event.data || null
+    if (event.type === 'system/message' || event.type === 'developer/message') {
+      const message = event.data || null
+      return message && (!Array.isArray(message.content) || message.content.length > 0) ? message : null
     }
+    if (event.type === 'assistant/message') {
+      const message = (event.data && event.data.message) || null
+      return message && (!Array.isArray(message.content) || message.content.length > 0) ? message : null
+    }
+    if (event.type === 'tool/result') return (event.data && event.data.message) || null
     return null
   }
 
@@ -109,12 +115,24 @@ function fakeSession() {
       return { nodes: nodes.slice() }
     },
     deriveMessages() {
-      return messages.slice()
+      // 宿主会跳过派生为空的消息；夹具必须同口径，否则空节点/数量不等路径会假绿。
+      return messages.filter(Boolean).slice()
     },
     deriveEventMessage(event) {
       return msgOf(event)
     },
     append(type, data, opts) {
+      if (type === 'compaction/summary' && data && data.shadowedRange && Array.isArray(data.shadowedSeqs)) {
+        const from = nodes.indexOf(data.shadowedRange.start)
+        const to = nodes.indexOf(data.shadowedRange.end)
+        if (from < 0 || to < from) {
+          throw new Error(`假宿主：compaction/summary.shadowedRange ${data.shadowedRange.start}–${data.shadowedRange.end} 不在表层上`)
+        }
+        const expected = nodes.slice(from, to + 1)
+        if (JSON.stringify(expected) !== JSON.stringify(data.shadowedSeqs)) {
+          throw new Error('假宿主：compaction/summary.shadowedSeqs 与表层区间不逐项相等')
+        }
+      }
       const seq = nextSeq++
       const event = { type, data, seq }
       log[seq] = event
@@ -127,6 +145,12 @@ function fakeSession() {
         const end = nodes.indexOf(opts.surfaceOp.endSeq)
         if (start < 0 || end < start) {
           throw new Error(`假宿主：surfaceOp.replace 找不到区间 ${opts.surfaceOp.startSeq}–${opts.surfaceOp.endSeq}`)
+        }
+        const shadowed = nodes.slice(start, end + 1)
+        const sources = new Set(Array.isArray(opts.sourceEventSeqs) ? opts.sourceEventSeqs : [])
+        const missing = shadowed.filter((node) => !sources.has(node))
+        if (!Array.isArray(opts.sourceEventSeqs) || missing.length) {
+          throw new Error(`假宿主：sourceEventSeqs 没有覆盖全部被遮节点（缺 ${missing.join(',')}）`)
         }
         nodes.splice(start, end - start + 1, seq)
         messages.splice(start, end - start + 1, msgOf(event))
@@ -1278,7 +1302,134 @@ async function case30() {
   check('30d · 多层 + 顶层 to 仍被拒', !!(bad && bad.ok === false), show(bad))
   check('30e · 被拒时一个事件都不写', session2.appends.length === 0, show(session2.appends.length))
 }
+
+async function case31() {
+  const s = fakeSession()
+  s.seed.turnStart(1)
+  s.seed.node('system/message', sysText('你是助手。'))
+  const b1 = s.seed.node(
+    'user/message',
+    checkpointBlock('〔L1｜T1–T1｜ev 100–100〕第一块', `<compacted-summary>${W(400, '摘')}</compacted-summary>`, 'ic-empty-1'),
+  )
+  // 空 system 占位：seq 比块头事件号小，且只占节点、不派生消息。若 frame 漏掉 empty 分支，
+  // 新块头 ev 会从 100 起，而不是从这个空节点 seq 起——断言必须抓得住。
+  const emptySeq = s.seed.node('system/message', { role: 'system', content: [] })
+  const b2 = s.seed.node(
+    'user/message',
+    checkpointBlock('〔L1｜T2–T2｜ev 200–200〕第二块', `<compacted-summary>${W(400, '摘')}</compacted-summary>`, 'ic-empty-2'),
+  )
+  const b3 = s.seed.node(
+    'user/message',
+    checkpointBlock('〔L1｜T3–T3｜ev 300–300〕第三块', `<compacted-summary>${W(400, '摘')}</compacted-summary>`, 'ic-empty-3'),
+  )
+  const before = readZones(fakeCtx(s), s, agentFor('e2e-empty-l1'), () => {})
+  check('31a · 夹具确实是 exact 路径：空节点被认出、没有 ambiguous',
+    before.aligned === true && before.ambiguous === false && before.info.get(emptySeq).kind === 'empty'
+      && before.zones.l1.length === 3, show({ aligned: before.aligned, ambiguous: before.ambiguous, l1: before.zones.l1.length }))
+
+  const agent = agentFor('e2e-empty-l1')
+  const ctx = fakeCtx(s)
+  issueLicense(ctx, s, agent, () => {})
+  const result = await runCompress(
+    ctx, agent,
+    { l1: { to: '2', title: '含空节点合并', summary: W(80, '压') } },
+    { ...config, foldCallRecord: false },
+    () => {},
+  )
+  check('31b · L1 区间中间夹空节点时压缩成功', !!(result && result.ok === true), show(result))
+  if (!(result && result.ok === true)) return
+  const summary = s.appends.find((x) => x.type === 'compaction/summary')
+  const replace = s.appends.find((x) => x.type === 'user/message')
+  check('31c · summary.shadowedSeqs 包含空节点 seq，且与表层区间逐项相等',
+    !!summary && deepEq(summary.data.shadowedSeqs, [b1, emptySeq, b2]), show(summary && summary.data.shadowedSeqs))
+  check('31d · replace 的 sourceEventSeqs 覆盖空节点 seq',
+    !!replace && Array.isArray(replace.opts && replace.opts.sourceEventSeqs)
+      && replace.opts.sourceEventSeqs.includes(emptySeq), show(replace && replace.opts && replace.opts.sourceEventSeqs))
+  const text = replace && replace.data && replace.data.content && replace.data.content[0] && replace.data.content[0].text
+  const meta = parseHeader(text || '').meta
+  check('31e · 新块头 ev 从空节点 seq 起（不是被吸收块的 100），并保留被吸收块上界 200',
+    !!meta && Array.isArray(meta.events) && meta.events[0] === emptySeq && meta.events[1] === 200,
+    show(meta && meta.events))
+  check('31f · 块尾仍只数 2 个字块、事件号只取被吸收块头 100–200；回执 shadowedCount=2',
+    typeof text === 'string' && /并掉了 2 个字块/.test(text) && /事件号 100–200/.test(text)
+      && result.results[0] && result.results[0].shadowedCount === 2,
+    text && text.slice(-300))
+  const after = readZones(ctx, s, agent, () => {})
+  check('31g · 空节点随 L1 替换消失，L1 只剩第三块、新 L2 块出现，无空节点',
+    after.zones.l1.length === 1 && after.zones.l1[0].seq === b3
+      && after.zones.l2.length === 1
+      && ![...after.info.values()].some((x) => x && x.kind === 'empty'),
+    show({ l1: after.zones.l1.map((x) => x.seq), l2: after.zones.l2.map((x) => x.seq) }))
+
+  // 夹具自检：下面两条宿主校验若被删掉，必须有人变红（独立会话，不污染 31 的会话）。
+  const sBadSource = fakeSession()
+  const badSourceA = sBadSource.seed.node('user/message', userText('a'))
+  const badSourceB = sBadSource.seed.node('user/message', userText('b'))
+  let sourceErr = null
+  try {
+    sBadSource.append('user/message', userText('x'), {
+      surfaceOp: { op: 'replace', startSeq: badSourceA, endSeq: badSourceB },
+      sourceEventSeqs: [badSourceA],
+    })
+  } catch (error) { sourceErr = error }
+  check('31h · 夹具会拒绝 sourceEventSeqs 漏掉被遮节点',
+    !!sourceErr && /sourceEventSeqs/.test(String(sourceErr.message)), String(sourceErr && sourceErr.message))
+
+  const sBadSummary = fakeSession()
+  const badSummaryA = sBadSummary.seed.node('user/message', userText('a'))
+  const badSummaryB = sBadSummary.seed.node('user/message', userText('b'))
+  let summaryErr = null
+  try {
+    sBadSummary.append('compaction/summary', {
+      shadowedRange: { start: badSummaryA, end: badSummaryB },
+      shadowedSeqs: [badSummaryA],
+    })
+  } catch (error) { summaryErr = error }
+  check('31i · 夹具会拒绝 shadowedSeqs 与表层区间不一致',
+    !!summaryErr && /shadowedSeqs/.test(String(summaryErr.message)), String(summaryErr && summaryErr.message))
+
+  // L0 区间中间夹空节点：块头 ev 含空节点 seq，块尾条数/端点与回执 shadowedCount 都剔空。
+  const s0 = fakeSession()
+  s0.seed.turnStart(1)
+  s0.seed.node('system/message', sysText('你是助手。'))
+  const u1 = s0.seed.node('user/message', userText(W(300, '原')))
+  const emptyL0 = s0.seed.node('system/message', { role: 'system', content: [] })
+  const a1 = s0.seed.node('assistant/message', { message: asstText(W(300, '答')) })
+  s0.seed.turnStart(2)
+  s0.seed.node('user/message', userText(W(120, '现')))
+  s0.seed.node('assistant/message', { message: asstText(W(120, '答')) })
+  const agent0 = agentFor('e2e-empty-l0')
+  const ctx0 = fakeCtx(s0)
+  issueLicense(ctx0, s0, agent0, () => {})
+  const result0 = await runCompress(
+    ctx0, agent0,
+    { l0: { to: 'T1', title: '含空原文', summary: W(60, '压') } },
+    { ...config, foldCallRecord: false },
+    () => {},
+  )
+  check('31j · L0 区间中间夹空节点时压缩成功', !!(result0 && result0.ok === true), show(result0))
+  if (result0 && result0.ok === true) {
+    const replace0 = s0.appends.find((x) => x.type === 'user/message')
+    const text0 = replace0 && replace0.data && replace0.data.content && replace0.data.content[0] && replace0.data.content[0].text
+    const meta0 = parseHeader(text0 || '').meta
+    check('31k · L0 块头 ev 含空节点 seq（从原文首事件到原文尾事件）',
+      !!meta0 && Array.isArray(meta0.events) && meta0.events[0] === u1 && meta0.events[1] === a1,
+      show(meta0 && meta0.events))
+    check('31l · L0 块尾只数 2 条消息、端点跳过空节点',
+      typeof text0 === 'string'
+        && new RegExp(`这块压掉了 2 条消息（事件号 ${u1}–${a1}）`).test(text0),
+      text0 && text0.slice(-300))
+    check('31m · L0 回执 shadowedCount=2（不含空节点）',
+      result0.results[0] && result0.results[0].shadowedCount === 2, show(result0.results[0]))
+    const after0 = readZones(ctx0, s0, agent0, () => {})
+    check('31n · 空节点随 L0 替换消失',
+      ![...after0.info.values()].some((x) => x && x.kind === 'empty')
+        && after0.zones.l0.every((n) => n.seq !== emptyL0),
+      show(after0.zones.l0.map((n) => n.seq)))
+  }
+}
 await runCase('用例30 顶层 to 自动上提', case30)
+await runCase('用例31 L1 区间中的空节点', case31)
 await runCase('用例29 compress 工具 wrapper 的运行时 keepTurns', case29)
 await runCase('用例27 l0 最后一轮的建议', case27)
 await runCase('用例28 keepTurns 运行时值进入 compress 区间校验', case28)

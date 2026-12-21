@@ -1,6 +1,6 @@
 // 区块划分与锚点解析的断言测试（失败以非零退出码结束）。
 // 跑法：node plugin/test/blocks.test.mjs
-import { PRODUCT_FLOOR, canCompressZone, costOfMessage, isTurnBoundaryPair, keepTurnsState, lastCompressibleTurn, parseHeader, projectionValueOf, readZones, resolveTurnAnchor, resolveZoneIndex, routeOf, productFloor, turnBounds, worthCompressing, writableTo, zoneRangeCost } from '../lib/blocks.js'
+import { PRODUCT_FLOOR, canCompressZone, costOfMessage, isTurnBoundaryPair, keepTurnsState, l0CostOf, lastCompressibleTurn, parseHeader, projectionValueOf, readZones, resolveTurnAnchor, resolveZoneIndex, routeOf, productFloor, turnBounds, worthCompressing, writableTo, zoneOrderFault, zoneRangeCost } from '../lib/blocks.js'
 
 let failed = 0
 let total = 0
@@ -994,6 +994,142 @@ check('轮号写成纯数字时拒因指向地图、不出现示例轮号',
   check('低于总长线时真实三层预算（0.19）和增长配置都不参与（只看 triggerPct）',
     keepTurnsState({ keepTurns: 2, triggerPct: 0.75, budget: { l1: 0.10, l2: 0.06, l3: 0.03 }, notice: { growthTokens: 1 } },
       { ratio: 0.5, used: 50000, budget: 100000 }).value === 2)
+}
+
+// 2026-12-21：层级倒挂自检必须对空节点透明，否则块间夹一个空 system 就会被误报成
+// “原文区下面还压着块”。同时保留真正的倒挂报错（负向）。
+{
+  const blockInfo = (title) => ({ kind: 'block', block: { tier: 1, title, foreign: false } })
+  const healthy = {
+    nodes: [1, 2, 3],
+    info: new Map([[1, blockInfo('a')], [2, { kind: 'empty' }], [3, blockInfo('b')]]),
+  }
+  check('zoneOrderFault 跳过块间空节点，不误报倒挂', zoneOrderFault(healthy) === null, String(zoneOrderFault(healthy)))
+  const inverted = {
+    nodes: [1, 2, 3],
+    info: new Map([[1, { kind: 'raw' }], [2, blockInfo('b')], [3, { kind: 'empty' }]]),
+  }
+  check('原文下面压着块时 zoneOrderFault 仍报红',
+    typeof zoneOrderFault(inverted) === 'string' && /原文区下面还压着一块/.test(zoneOrderFault(inverted)),
+    String(zoneOrderFault(inverted)))
+}
+
+// 2026-12-21 守卫：exact 说“空”的节点数不能超过 deriveMessages() 实际跳过的消息数。
+// 超过说明两份宿主投影分叉；必须丢弃 exact，退回旧对齐，而不是把真实消息当空节点遮掉。
+{
+  const guardLog = []
+  guardLog[5] = { seq: 5, type: 'system/message', data: blockMessages[0] }
+  guardLog[9000] = { seq: 9000, type: 'user/message', data: blockMessages[1] }
+  guardLog[50] = { seq: 50, type: 'user/message', data: blockMessages[2] }
+  guardLog[60] = { seq: 60, type: 'assistant/message', data: { message: blockMessages[3] } }
+  const guardDerive = (event) => {
+    if (!event) return null
+    if (event.seq === 50) return null // 故意与 deriveMessages 分叉：消息里有、exact 说没有
+    if (event.type === 'system/message' || event.type === 'user/message') return event.data || null
+    if (event.type === 'assistant/message') return (event.data && event.data.message) || null
+    return null
+  }
+  const guardSession = {
+    surface: { nodes: [5, 9000, 50, 60] },
+    log: guardLog,
+    deriveMessages: () => blockMessages,
+    deriveEventMessage: guardDerive,
+  }
+  const gz = readZones(ctx, guardSession)
+  check('exact 比 deriveMessages 多判空时丢弃 exact：真实消息回到原文区，不被当 empty',
+    gz.aligned === true && gz.info.get(50).kind === 'raw'
+      && gz.zones.l0.some((n) => n.seq === 50), JSON.stringify(gz.info.get(50)))
+
+  const ambSession = {
+    surface: { nodes: [5, 9000, 50, 60] },
+    log: guardLog,
+    deriveMessages: () => blockMessages.slice(0, 3),
+    deriveEventMessage: (event) => (event && event.seq !== 50 && event.seq !== 60 ? guardDerive(event) : null),
+  }
+  const az = readZones(ctx, ambSession)
+  check('exact 与 deriveMessages 分叉且数量不等、已有块时退回 ambiguous',
+    az.ambiguous === true && az.aligned === false, JSON.stringify({ ambiguous: az.ambiguous, aligned: az.aligned }))
+
+  // 同条数错位：exact 把一条带正文的 user/message 说成 null，deriveMessages 恰好漏掉
+  // 另一条块消息——null 数（1）等于节点/消息差（1），只比条数的旧守卫会放行，
+  // 于是真实原文被记成 empty，随后 impureRange 对 empty 透明会把它一起压掉。
+  const realUser = { role: 'user', content: [{ type: 'text', text: '真实用户原文' }] }
+  const blockTwo = {
+    role: 'user',
+    source: { kind: 'compact-checkpoint', compactionId: 'c2' },
+    content: [{ type: 'text', text: '〔L1｜T2｜ev 10–18〕二' }],
+  }
+  const misLog = []
+  misLog[5] = { seq: 5, type: 'system/message', data: { message: blockMessages[0] } }
+  misLog[10] = { seq: 10, type: 'user/message', data: blockMessages[1] }
+  misLog[20] = { seq: 20, type: 'user/message', data: realUser }
+  misLog[30] = { seq: 30, type: 'user/message', data: blockTwo }
+  const misSession = {
+    surface: { nodes: [5, 10, 20, 30] },
+    log: misLog,
+    // 3 条消息（少了 blockTwo），节点 4 个 → 差 1；exact 只在 20 说 null → null 数也是 1。
+    deriveMessages: () => [blockMessages[0], blockMessages[1], realUser],
+    deriveEventMessage: (event) => {
+      if (!event) return null
+      if (event.seq === 20) return null // 故意说错：这条是带正文的 user/message
+      return event.type === 'system/message' ? event.data.message : event.data
+    },
+  }
+  const mz = readZones(ctx, misSession)
+  check('同条数错位时也丢弃 exact：带正文的 user/message 不能当空节点被遮掉',
+    mz.aligned === false && mz.ambiguous === true
+      && mz.info.get(20).kind === 'raw' && mz.zones.l0.some((n) => n.seq === 20),
+    JSON.stringify({ aligned: mz.aligned, ambiguous: mz.ambiguous, kind: mz.info.get(20) }))
+}
+
+// 2026-12-21：宿主判空用的是 content.length === 0，并不要求 content 是数组。
+// content 为非空字符串时宿主会派生出真消息；exact 这时候说 null 也是分叉，不能放行。
+{
+  const sysMessage = { role: 'system', content: [{ type: 'text', text: 'sys' }] }
+  const stringContent = { role: 'assistant', content: '非空的字符串内容' }
+  const nl = []
+  nl[5] = { seq: 5, type: 'system/message', data: { message: sysMessage } }
+  nl[20] = { seq: 20, type: 'assistant/message', data: { message: stringContent } }
+  const ns = {
+    surface: { nodes: [5, 20] },
+    log: nl,
+    deriveMessages: () => [sysMessage],
+    deriveEventMessage: (event) => (event && event.seq === 20 ? null : (event && event.data && event.data.message) || null),
+  }
+  const nz = readZones({ get: () => null }, ns)
+  check('非数组 content（length>0）判 null 也算分叉：丢弃 exact，不能当空节点',
+    nz.aligned === false && nz.info.get(20).kind === 'raw',
+    JSON.stringify({ aligned: nz.aligned, kind: nz.info.get(20) }))
+}
+
+// 2026-12-21：退化路径（aligned=false）下 messageFor 对所有节点返回 null 是“量不出来”，
+// 不是“空节点 = 0 成本”。若按 0 累加，整段原文会被误判为低于 240 门槛、canCompressZone=false。
+{
+  const bigText = '字'.repeat(3000)
+  const degradedMessages = [
+    { role: 'system', content: [{ type: 'text', text: 'sys' }] },
+    { role: 'user', content: [{ type: 'text', text: bigText }] },
+    { role: 'assistant', content: [{ type: 'text', text: bigText }] },
+  ]
+  const degradedLog = []
+  degradedLog[3] = { seq: 3, type: 'turn/start', data: { turn: 1 } }
+  degradedLog[5] = { seq: 5, type: 'system/message', data: { message: degradedMessages[0] } }
+  degradedLog[10] = { seq: 10, type: 'user/message', data: degradedMessages[1] }
+  degradedLog[20] = { seq: 20, type: 'assistant/message', data: { message: degradedMessages[2] } }
+  degradedLog[25] = { seq: 25, type: 'turn/start', data: { turn: 2 } }
+  degradedLog[30] = { seq: 30, type: 'assistant/message', data: { message: { role: 'assistant', content: [] } } }
+  const degradedSession = {
+    surface: { nodes: [5, 10, 20, 30] },
+    log: degradedLog,
+    // 没有 deriveEventMessage：exact 不可用；消息比节点少 1 → 退化路径。
+    deriveMessages: () => degradedMessages.slice(),
+  }
+  const dz = readZones({ get: () => null }, degradedSession)
+  check('退化路径 messageFor=null 是量不出来：l0 成本为 Infinity、结构上仍可压（不是 0 成本）',
+    dz.aligned === false && dz.ambiguous === false
+      && l0CostOf(dz, 0).cost === Infinity
+      && canCompressZone(dz, 'l0', 0) === true,
+    JSON.stringify({ aligned: dz.aligned, cost: l0CostOf(dz, 0).cost, can: canCompressZone(dz, 'l0', 0) }))
 }
 // 失败判定必须放在文件末尾：以前它被放在中间，后面那批断言失败也不会让进程非零退出。
 if (failed) {

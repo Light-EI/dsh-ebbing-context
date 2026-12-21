@@ -19,9 +19,9 @@
 
 ---
 
-## 状态（0.2.32 已发布）
+## 状态（0.2.33 未发布候选）
 
-代码完整，测试全绿（`blocks` 143 / `callfold` 25 / `client` 33 / `client-render` 54 / `compress` 42 / `compress-e2e` 125 / `config` 28 / `imageprice` 19 / `log` 7 / `map` 66 / `mode` 26 / `preset-sync` 24 / `prestep` 125 / `scope` 7 / `state` 41 / `usage` 8，共 773 项）。**0.2.32 已发布（2026-12-20）**：压缩提示词收口——压不压看“可预见未来是否还需要”，旧块自身已闭环但当前任务仍需要也留下；地图 l1/l2/l3 行去掉 `to=1`/最大号等两端强调、统一预算公式并修复 `max=1` 重复；仅提示词与文档改动，兼容上限仍为 `<=0.3.0-rc.4`，不改变压缩判定与配置。**0.2.31 是上一版（2026-12-18）**：新增 DSH 0.3.0-rc.4 源码级兼容（peer 上限 `<=0.3.0-rc.4`）；rc.4 相对 rc.3 只有 4 个提交；宿主 Bash 工具执行时支持省略 `description`（模型 schema 仍要求），并同步终端卡片展示与测试，EC 不消费 tool-bash/ui-tool，运行时代码未变。**0.2.30 是更早一版（2026-12-16）**：新增 DSH 0.3.0-rc.3 源码级兼容（peer 上限 `<=0.3.0-rc.3`）；rc.3 把官方 chat 的 native tool registry 收紧为只放行 `web_search`/`web_fetch`，EC 的两个工具不进入其装配结果，零痕迹路径先判 `tools-missing`（仍 no-op、无写入）；EC 消费的其余接缝未变。**0.2.29 是更早一版（2026-12-14）**：新增 DSH 0.3.0-rc.2 兼容（peer 上限 `<=0.3.0-rc.2`），无运行时代码改动；**0.2.28 是更早一版（2026-12-13）**：rc.1 兼容、chat 零痕迹判定与 `presetSync` home patch 安全护栏，包含 0.2.27 的 `keepTurns` 收口与 alpha.1 适配。完整版本史见仓库 `CHANGELOG.md`。
+代码完整，测试全绿（`blocks` 150 / `callfold` 25 / `client` 33 / `client-render` 54 / `compress` 49 / `compress-e2e` 139 / `config` 28 / `imageprice` 19 / `log` 7 / `map` 71 / `mode` 26 / `preset-sync` 24 / `prestep` 125 / `scope` 7 / `state` 41 / `usage` 8，共 806 项）。**0.2.33 是未发布候选（2026-12-21）**：修复宿主跳过的空消息节点阻断 L1/L2/L3 压缩的问题——空节点对区间纯度检查透明，但仍计入被遮蔽事件号范围与取回线索；同时补精确映射守卫（条数相同但错位时也拒绝精确路径）、退化路径成本估算与地图说明。兼容上限仍为 `<=0.3.0-rc.4`，不改配置、阈值或级联。**0.2.32 是当前已发布版本（2026-12-20）**：压缩提示词收口——压不压看“可预见未来是否还需要”，旧块自身已闭环但当前任务仍需要也留下；地图 l1/l2/l3 行去掉 `to=1`/最大号等两端强调、统一预算公式并修复 `max=1` 重复；仅提示词与文档改动，兼容上限仍为 `<=0.3.0-rc.4`，不改变压缩判定与配置。**0.2.31 是上一版（2026-12-18）**：新增 DSH 0.3.0-rc.4 源码级兼容（peer 上限 `<=0.3.0-rc.4`）；rc.4 相对 rc.3 只有 4 个提交；宿主 Bash 工具执行时支持省略 `description`（模型 schema 仍要求），并同步终端卡片展示与测试，EC 不消费 tool-bash/ui-tool，运行时代码未变。**0.2.30 是更早一版（2026-12-16）**：新增 DSH 0.3.0-rc.3 源码级兼容（peer 上限 `<=0.3.0-rc.3`）；rc.3 把官方 chat 的 native tool registry 收紧为只放行 `web_search`/`web_fetch`，EC 的两个工具不进入其装配结果，零痕迹路径先判 `tools-missing`（仍 no-op、无写入）；EC 消费的其余接缝未变。**0.2.29 是更早一版（2026-12-14）**：新增 DSH 0.3.0-rc.2 兼容（peer 上限 `<=0.3.0-rc.2`），无运行时代码改动；**0.2.28 是更早一版（2026-12-13）**：rc.1 兼容、chat 零痕迹判定与 `presetSync` home patch 安全护栏，包含 0.2.27 的 `keepTurns` 收口与 alpha.1 适配。完整版本史见仓库 `CHANGELOG.md`。
 
 真机上碰到过、已经修掉的三个问题：
 
@@ -31,7 +31,7 @@
 
 装的时候建议：先备份 profile；装完看插件卡片是否「运行中」；确认 `context_map` / `compress` / `/context-status` 都在；先拿新会话试，别拿长会话试。
 
-目标宿主：**DSH 0.2.1-rc.3 ~ 0.3.0-rc.4（0.2.32/0.2.31 的上限；0.2.30 只到 0.3.0-rc.3；0.2.29 只到 0.3.0-rc.2；0.2.28 只到 0.3.0-rc.1；0.2.27 只到 0.3.0-alpha.1；0.2.26 只到 0.2.3-alpha.4；0.2.22 只到 0.2.3-alpha.2，0.2.21 及更早只到 0.2.2-rc.5）**。rc.1/rc.2/rc.3/rc.4 桌面版自带 Electron 44.11.5（内置 Node 24.22.3，满足 `^24.22.3 || >=26.13.1`），PATH 上的 Node 24.15.0 不是 DSH 插件运行时，不能用它判断能否安装；rc.1 已在本机实装并跑通地图/真实压缩/presetSync 写入，rc.2/rc.3/rc.4 尚未真机冒烟。alpha.4 起 `Session` 接口不再声明 `log`，插件走 `snapshotEvents()` 兜底；alpha.1 把投影读口从 `snapshot()` 改名为 `getProjections()`，插件按 `getProjections` → `snapshot` → `stateOf` 回退；rc.3 相对 rc.2 的 98 个提交里 EC 消费的 24 个 package 与 4 个 vendor src 无源代码变化，官方 chat 的 `tool-registry-native allow` 收紧导致 EC 先判 `tools-missing`（no-op 不变）；rc.4 相对 rc.3 的 4 个提交只改 Bash 参数与宿主终端卡片展示，EC 消费面无变化；`ctx.emit`/`Session.create` 未使用。**零痕迹闸门在 0.2.2-rc.4/rc.5 走 `when`；其余已核对宿主（0.2.2-rc.4 之前及 0.2.3-alpha.1 起，含 0.3.0-rc.1–rc.4）走 `restrict`；rc.1 的基本会话已实装，restrict 混合树与 PTC 嵌套仍无真机。** §5.3 四项受控冒烟仍待逐项留证。宿主再出新版后要先核对再升插件，否则会被兼容性闸门拒绝安装（`0.3.0` 正式版及更新版本算新版，会被拒；`0.2.2`/`0.2.2-rc.6` 仍落在带 prerelease 的区间内，会被放行）。
+目标宿主：**DSH 0.2.1-rc.3 ~ 0.3.0-rc.4（0.2.33/0.2.32/0.2.31 的上限；0.2.30 只到 0.3.0-rc.3；0.2.29 只到 0.3.0-rc.2；0.2.28 只到 0.3.0-rc.1；0.2.27 只到 0.3.0-alpha.1；0.2.26 只到 0.2.3-alpha.4；0.2.22 只到 0.2.3-alpha.2，0.2.21 及更早只到 0.2.2-rc.5）**。rc.1/rc.2/rc.3/rc.4 桌面版自带 Electron 44.11.5（内置 Node 24.22.3，满足 `^24.22.3 || >=26.13.1`），PATH 上的 Node 24.15.0 不是 DSH 插件运行时，不能用它判断能否安装；rc.1 已在本机实装并跑通地图/真实压缩/presetSync 写入，rc.2/rc.3/rc.4 尚未真机冒烟。alpha.4 起 `Session` 接口不再声明 `log`，插件走 `snapshotEvents()` 兜底；alpha.1 把投影读口从 `snapshot()` 改名为 `getProjections()`，插件按 `getProjections` → `snapshot` → `stateOf` 回退；rc.3 相对 rc.2 的 98 个提交里 EC 消费的 24 个 package 与 4 个 vendor src 无源代码变化，官方 chat 的 `tool-registry-native allow` 收紧导致 EC 先判 `tools-missing`（no-op 不变）；rc.4 相对 rc.3 的 4 个提交只改 Bash 参数与宿主终端卡片展示，EC 消费面无变化；`ctx.emit`/`Session.create` 未使用。**零痕迹闸门在 0.2.2-rc.4/rc.5 走 `when`；其余已核对宿主（0.2.2-rc.4 之前及 0.2.3-alpha.1 起，含 0.3.0-rc.1–rc.4）走 `restrict`；rc.1 的基本会话已实装，restrict 混合树与 PTC 嵌套仍无真机。** §5.3 四项受控冒烟仍待逐项留证。宿主再出新版后要先核对再升插件，否则会被兼容性闸门拒绝安装（`0.3.0` 正式版及更新版本算新版，会被拒；`0.2.2`/`0.2.2-rc.6` 仍落在带 prerelease 的区间内，会被放行）。
 
 ---
 
@@ -76,7 +76,7 @@ dsh plugin add "C:\path\to\dsh-ebbing-context"
 
 > ⚠️ `name` 只写目录、没写入口文件时，Loader 解析不到会**只写一行日志就放弃**，插件不会启动，界面只显示「未运行」。所以要么用 `dsh plugin add`，要么把 `name` 写成 `./index.js`。
 
-**卸载**：`dsh plugin remove dsh-ebbing-context` 之后还要做两步——删掉 profile 的 `cordis.patch.yml` 里本插件那一节（含你改过的 `config`；不删会每次启动打印一条指向缺失条目的警告），以及按需删除 `$DSH_HOME/logs/ebbing-context.log`（含 `.1`/`.2`，卸载不会自动删）。若开启过 `presetSync`，正常停用/卸载会还原两个 preset 的覆盖行；直接删插件目录或离线卸载没有代码执行机会，需要手动删覆盖行或把 `auto` 改回。
+**卸载**：`dsh plugin remove dsh-ebbing-context` 之后还要做两步——删掉 profile 的 `cordis.patch.yml` 里本插件那一节（含你改过的 `config`；不删会每次启动打印一条指向缺失条目的警告），以及按需删除 `$DSH_HOME/logs/ebbing-context.log`（含 `.1`，卸载不会自动删）。若开启过 `presetSync`，正常停用/卸载会还原两个 preset 的覆盖行；直接删插件目录或离线卸载没有代码执行机会，需要手动删覆盖行或把 `auto` 改回。
 
 ---
 

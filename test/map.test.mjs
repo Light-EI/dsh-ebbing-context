@@ -542,6 +542,116 @@ check('这句提示只许出现一次（曾因两处拼接写成两遍）', (orp
     /keepTurns 本步按 0 生效/.test(ratioOnly) && !/当前占用 — token|实际输入上限 —/.test(ratioOnly), ratioOnly.slice(0, 900))
 }
 
+// 2026-12-21：空节点说明必须跟映射状态一致。exact 时可以说“区间扫到时直接跳过”；
+// ambiguous 时不能先说“不影响”再整批拒绝；映射失败、数量不等、没有块时只能如实说
+// “暂按原文处理、按整轮边界判断”。节点 0 的空保护头也不能被说成区间里被跳过。
+{
+  const sysMessage = { role: 'system', content: [{ type: 'text', text: 'sys' }] }
+  const blockMessage = (title, ev) => ({
+    role: 'user',
+    source: { kind: 'compact-checkpoint', compactionId: `c-${ev}` },
+    content: [{ type: 'text', text: `〔L1｜T1–T1｜ev ${ev}–${ev}〕${title}` }],
+  })
+  const emptySystem = { role: 'system', content: [] }
+  const log = []
+  log[1] = { type: 'system/message', data: sysMessage }
+  log[2] = { type: 'user/message', data: blockMessage('一', 100) }
+  log[3] = { type: 'system/message', data: emptySystem }
+  log[4] = { type: 'user/message', data: blockMessage('二', 200) }
+  const deriveEventMessage = (e) => {
+    if (!e) return null
+    if (e.type === 'system/message') return e.data && e.data.content && e.data.content.length ? e.data : null
+    return e.data || null
+  }
+  const exactSession = {
+    surface: { nodes: [1, 2, 3, 4] },
+    log,
+    deriveMessages: () => [log[1].data, log[2].data, log[4].data],
+    deriveEventMessage,
+    requestContext: () => ({ contextWindow: 200000 }),
+    requestHeader: () => ({ config: { maxTokens: 8000 } }),
+  }
+  const exactCtx = { sessions: { get: () => exactSession }, get: () => null }
+  const exactText = renderMap(exactCtx, agent, config, usage).text
+  check('地图 exact 对齐：空节点说明为“区间扫到时直接跳过、不影响压缩”',
+    /注意 表层 4 个节点里有 1 个空节点/.test(exactText)
+      && /它们不占任何一层，区间扫到时直接跳过，不影响压缩/.test(exactText)
+      && !/暂按原文处理/.test(exactText) && !/表头节点/.test(exactText), exactText.slice(0, 800))
+
+  const ambiguousSession = {
+    surface: exactSession.surface,
+    log,
+    deriveMessages: exactSession.deriveMessages,
+    requestContext: exactSession.requestContext,
+    requestHeader: exactSession.requestHeader,
+  }
+  const ambiguousText = renderMap({ sessions: { get: () => ambiguousSession }, get: () => null }, agent, config, usage).text
+  check('地图 ambiguous：不印“空节点会被跳过、不影响压缩”，只印整批拒绝',
+    /这张地图只供查看/.test(ambiguousText) && !/区间扫到时直接跳过/.test(ambiguousText)
+      && !/1 个空节点/.test(ambiguousText), ambiguousText.slice(0, 700))
+
+  const rawMessage = { role: 'user', content: [{ type: 'text', text: '一条真实原文' }] }
+  const degradedLog = []
+  degradedLog[1] = { type: 'system/message', data: sysMessage }
+  degradedLog[2] = { type: 'user/message', data: rawMessage }
+  degradedLog[3] = { type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: '答' }] } } }
+  const degradedSession = {
+    surface: { nodes: [1, 2, 3] },
+    log: degradedLog,
+    deriveMessages: () => [sysMessage, rawMessage],
+    requestContext: () => ({ contextWindow: 200000 }),
+    requestHeader: () => ({ config: { maxTokens: 8000 } }),
+  }
+  const degradedText = renderMap({ sessions: { get: () => degradedSession }, get: () => null }, agent, config, usage).text
+  check('地图退化路径：不承诺空节点会被跳过，明说暂按原文、按整轮边界判断',
+    /表层 3 个节点、消息只有 2 条/.test(degradedText)
+      && /没有可用的逐节点投影/.test(degradedText)
+      && /条数对不上/.test(degradedText)
+      && /暂按原文处理/.test(degradedText)
+      && /只能按整轮边界判断/.test(degradedText)
+      && !/区间扫到时直接跳过/.test(degradedText), degradedText.slice(0, 800))
+
+  // 退化路径里 messageFor 的 null 是“量不出来”，不是“空节点 0 成本”：地图不能把
+  // 一大段原文说成“低于叫醒门槛”。有轮次可压（T1 已结束）时走成本分支。
+  const bigRaw = { role: 'user', content: [{ type: 'text', text: '字'.repeat(3000) }] }
+  const bigAnswer = { role: 'assistant', content: [{ type: 'text', text: '字'.repeat(3000) }] }
+  const degradedCostLog = []
+  degradedCostLog[3] = { seq: 3, type: 'turn/start', data: { turn: 1 } }
+  degradedCostLog[5] = { seq: 5, type: 'system/message', data: { message: sysMessage } }
+  degradedCostLog[10] = { seq: 10, type: 'user/message', data: bigRaw }
+  degradedCostLog[20] = { seq: 20, type: 'assistant/message', data: { message: bigAnswer } }
+  degradedCostLog[25] = { seq: 25, type: 'turn/start', data: { turn: 2 } }
+  degradedCostLog[30] = { seq: 30, type: 'assistant/message', data: { message: { role: 'assistant', content: [] } } }
+  const degradedCostSession = {
+    surface: { nodes: [5, 10, 20, 30] },
+    log: degradedCostLog,
+    deriveMessages: () => [sysMessage, bigRaw, bigAnswer],
+    requestContext: () => ({ contextWindow: 200000 }),
+    requestHeader: () => ({ config: { maxTokens: 8000 } }),
+  }
+  const degradedCostText = renderMap({ sessions: { get: () => degradedCostSession }, get: () => null }, agent, config, usage).text
+  check('地图退化路径：l0 成本说“量不出来”，不说“低于叫醒门槛”',
+    /成本量不出来/.test(degradedCostText) && !/低于叫醒门槛/.test(degradedCostText),
+    degradedCostText.split('\n').filter((l) => /^l0/.test(l)).join('\n'))
+
+  const headLog = []
+  headLog[1] = { type: 'system/message', data: emptySystem }
+  headLog[2] = log[2]
+  headLog[3] = log[4]
+  const headSession = {
+    surface: { nodes: [1, 2, 3] },
+    log: headLog,
+    deriveMessages: () => [log[2].data, log[4].data],
+    deriveEventMessage,
+    requestContext: () => ({ contextWindow: 200000 }),
+    requestHeader: () => ({ config: { maxTokens: 8000 } }),
+  }
+  const headText = renderMap({ sessions: { get: () => headSession }, get: () => null }, agent, config, usage).text
+  check('节点 0 空保护头计入节点/消息差，但单独说明按保护头处理',
+    /注意 表层 3 个节点里有 1 个空节点/.test(headText)
+      && /其中 1 个是表头节点，按保护头处理/.test(headText), headText.slice(0, 800))
+}
+
 if (failed) {
   console.error(`\n${failed} 项失败`)
   process.exit(1)

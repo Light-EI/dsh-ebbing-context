@@ -54,6 +54,64 @@ check('l1 区间里是 L2 块时拒绝', typeof wrongTier === 'string' && wrongT
 const offTable = impureRange('l2', { startIdx: 7, endIdx: 7 }, zones)
 check('区间下标在表层上找不到时拒绝', typeof offTable === 'string' && offTable.includes('找不到'), offTable)
 
+// 空节点是宿主留下的占位：它不占任何层，但在区间里必须对纯度检查透明；
+// 同时不能被“未知节点”混过去——没有 info 的节点仍按原文拒绝（fail-closed）。
+{
+  const emptyZones = {
+    nodes: [11, 12, 13, 14, 15],
+    info: new Map([
+      [11, { kind: 'raw' }],
+      [12, block(1, '〔L1｜T1｜ev 1–9〕一')],
+      [13, { kind: 'empty' }],
+      [14, block(1, '〔L1｜T2｜ev 10–18〕二')],
+      [15, { kind: 'raw' }],
+    ]),
+  }
+  const l1 = impureRange('l1', { startIdx: 1, endIdx: 3 }, emptyZones)
+  check('L1 区间中间夹空节点时放行', l1 === null, l1)
+  const l0z = {
+    nodes: [61, 62, 63],
+    info: new Map([[61, { kind: 'raw' }], [62, { kind: 'empty' }], [63, { kind: 'raw' }]]),
+  }
+  check('L0 区间中间夹空节点时放行（仍只拒块）',
+    impureRange('l0', { startIdx: 0, endIdx: 2 }, l0z) === null)
+  check('L1 区间里真正的原文仍被拒',
+    typeof impureRange('l1', { startIdx: 1, endIdx: 4 }, emptyZones) === 'string')
+  check('未知节点（没有 info）仍被拒，不能借“跳过”放行一切非块',
+    typeof impureRange('l1', { startIdx: 0, endIdx: 1 }, {
+      nodes: [21, 22],
+      info: new Map([[21, block(1, '〔L1｜T1｜ev 1–9〕一')]]),
+    }) === 'string')
+  const l2z = {
+    nodes: [31, 32, 33],
+    info: new Map([
+      [31, block(2, '〔L2｜T1｜ev 1–9〕一')],
+      [32, { kind: 'empty' }],
+      [33, block(2, '〔L2｜T2｜ev 10–18〕二')],
+    ]),
+  }
+  check('L2 区间中间夹空节点时放行', impureRange('l2', { startIdx: 0, endIdx: 2 }, l2z) === null)
+  const l3z = {
+    nodes: [41, 42, 43],
+    info: new Map([
+      [41, block(3, '〔L3｜T1｜ev 1–9〕一')],
+      [42, { kind: 'empty' }],
+      [43, block(3, '〔L3｜T2｜ev 10–18〕二')],
+    ]),
+  }
+  check('L3 区间中间夹空节点时放行', impureRange('l3', { startIdx: 0, endIdx: 2 }, l3z) === null)
+  const badTier = {
+    nodes: [51, 52],
+    info: new Map([
+      [51, block(1, '〔L1｜T1｜ev 1–9〕一')],
+      [52, block(2, '〔L2｜T2｜ev 10–18〕二')],
+    ]),
+  }
+  check('空节点不改变错层块仍被拒的判据',
+    typeof impureRange('l1', { startIdx: 0, endIdx: 1 }, badTier) === 'string'
+      && /L2 块/.test(impureRange('l1', { startIdx: 0, endIdx: 1 }, badTier)))
+}
+
 // 图片台账：压掉的内容里有图时，块正文末尾要留一行"几张、事件号是多少"，
 // 否则图片被压掉之后模型永远不知道曾经有过图、也不知道去哪取。
 const withImages = {
