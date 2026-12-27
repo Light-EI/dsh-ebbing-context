@@ -1,6 +1,6 @@
 // 区块划分与锚点解析的断言测试（失败以非零退出码结束）。
 // 跑法：node plugin/test/blocks.test.mjs
-import { PRODUCT_FLOOR, canCompressZone, costOfMessage, isTurnBoundaryPair, keepTurnsState, l0CostOf, lastCompressibleTurn, parseHeader, projectionValueOf, readZones, resolveTurnAnchor, resolveZoneIndex, routeOf, productFloor, turnBounds, worthCompressing, writableTo, zoneOrderFault, zoneRangeCost } from '../lib/blocks.js'
+import { PRODUCT_FLOOR, canCompressZone, costOfMessage, isTurnBoundaryPair, keepTurnsState, l0CostOf, lastCompressibleTurn, minimumCompressibleCost, parseHeader, projectionValueOf, readZones, resolveTurnAnchor, resolveZoneIndex, routeOf, productFloor, turnBounds, worthCompressing, writableTurns, writableTo, zoneOrderFault, zoneRangeCost } from '../lib/blocks.js'
 
 let failed = 0
 let total = 0
@@ -510,6 +510,75 @@ check('补回来的 T3 不再记 missing', !healed.turnNotes.some((n) => n.turn 
 check('补回来的 T3 边界落在标记那个节点上', healed.turnStartIndex.get(3) === 5, String(healed.turnStartIndex.get(3)))
 check('补轮不改 keepTurns 语义：可直接压到 T3', resolveTurnAnchor(healed, 'T3', 1).ok === true, JSON.stringify(resolveTurnAnchor(healed, 'T3', 1)))
 
+// alpha.2：fork 子代理继承父级截至当前步骤之前的全部事件（不再退到上一 turn/end），
+// 宿主给继承下来的开放轮补 forked turn/end 后再开子级下一轮。EC 的轮次/标记必须照常对齐。
+// 这里保留「被原位替换的旧工具结果拿到更大的事件号」：按 seq 算 T2 会落到下一轮标记，
+// 断言 T2 边界在标记后一格（下标 4）才证明是标记规则而非 seq 碰巧对齐。
+{
+  const forkLog = []
+  const sysMessage = { role: 'system', content: [{ type: 'text', text: 'sys' }] }
+  const t1User = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '父级旧轮' }] }
+  const t1Result = {
+    role: 'tool', toolCallId: 'c1', isError: false, source: { kind: 'tool', callId: 'c1' },
+    content: [{ type: 'text', text: '父级旧轮的工具结果（原位替换后拿到更大的事件号）' }],
+  }
+  const nextT2 = {
+    role: 'user', source: { kind: 'ebbing-context-marker' },
+    content: [{ type: 'text', text: '〔轮次标记〕下一轮 T2' }],
+  }
+  const t2User = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '父级本轮' }] }
+  const t3Marker = {
+    role: 'user', source: { kind: 'ebbing-context-marker' },
+    content: [{ type: 'text', text: '〔轮次标记〕本轮 T3' }],
+  }
+  const t3User = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '子级任务' }] }
+  forkLog[0] = { type: 'system/message', data: { turn: 1, step: 0, message: sysMessage } }
+  forkLog[1] = { type: 'turn/start', data: { turn: 1 } }
+  forkLog[2] = { type: 'user/message', surfaceOp: 'append', data: t1User }
+  forkLog[3] = { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } }
+  forkLog[4] = { type: 'turn/start', data: { turn: 2 } }
+  forkLog[5] = { type: 'user/message', surfaceOp: 'append', data: nextT2 }
+  forkLog[6] = { type: 'user/message', surfaceOp: 'append', data: t2User }
+  forkLog[7] = { type: 'tool/result', data: { turn: 1, step: 1, message: t1Result } }
+  // 上一轮 tool/result 被原位替换并拿到 seq 20，仍在表层旧位置；按 seq 取 T2 起点会
+  // 错选 seq 5 的「下一轮 T2」标记（下标 3）。alpha.2 的 fork 前缀原样复制这种旧节点。
+  forkLog[19] = {
+    type: 'compaction/prune',
+    data: { shadowedRange: { start: 7, end: 7 }, shadowedSeqs: [7], shadowedTokenCount: 12 },
+  }
+  forkLog[20] = {
+    type: 'tool/result',
+    data: { turn: 1, step: 1, message: t1Result },
+    surfaceOp: { op: 'replace', startSeq: 7, endSeq: 7 },
+    sourceEventSeqs: [7],
+  }
+  forkLog[21] = { type: 'session/end-seed', data: { inherited: true } }
+  forkLog[22] = { type: 'turn/end', data: { turn: 2, reason: { kind: 'forked' } } }
+  forkLog[23] = { type: 'turn/start', data: { turn: 3 } }
+  forkLog[24] = { type: 'user/message', surfaceOp: 'append', data: t3Marker }
+  forkLog[25] = { type: 'user/message', surfaceOp: 'append', data: t3User }
+  const forkSession = {
+    surface: { nodes: [0, 2, 20, 5, 6, 24, 25] },
+    log: forkLog,
+    deriveEventMessage: (event) => {
+      if (!event) return null
+      if (event.type === 'user/message') return event.data
+      if (event.type === 'system/message' || event.type === 'assistant/message') return event.data.message
+      if (event.type === 'tool/result') return event.data.message
+      return null
+    },
+    deriveMessages: () => [sysMessage, t1User, t1Result, nextT2, t2User, t3Marker, t3User],
+  }
+  const forkZones = readZones({ get: () => null }, forkSession)
+  check(
+    'alpha.2 fork 种子继承的当前轮被 forked 关闭后，子级下一轮与父级留下的标记仍对齐',
+    forkZones.currentTurn === 3 && forkZones.openTurn === 3
+      && forkZones.turnStartIndex.get(2) === 4 && forkZones.turnStartIndex.get(3) === 5,
+    JSON.stringify({ currentTurn: forkZones.currentTurn, openTurn: forkZones.openTurn,
+      t2: forkZones.turnStartIndex.get(2), t3: forkZones.turnStartIndex.get(3) }),
+  )
+}
+
 // 第九组：node 0 是空系统节点、但精确映射可用（边界情形）。
 // 以前 condition 要求"节点 0 有消息且是 system"，空节点就被算进原文区，
 // 于是 l0 的区间永远从下标 0 开始 → 每次都被宿主的 node0 保护拒掉。
@@ -606,6 +675,134 @@ check(
   JSON.stringify({ l3: fz.zones.l3.length, l1: fz.zones.l1.length }),
 )
 check('L3 里那个外来块的 info 也是 tier 3', fz.info.get(9000) && fz.info.get(9000).tier === 3, JSON.stringify(fz.info.get(9000)))
+
+// 0.4.0-alpha.1 的官方压缩检查点带新包装（preamble + <compacted-summary> + <recent-messages>），
+// compaction/summary 还会带 omittedSeqs/toolResultLimits；仍应按同一外来 L3 身份收纳。
+const v040Session = {
+  surface: { nodes: [5, 9000] },
+  log: [
+    { type: 'compaction/start', data: { compactionId: 'host4', turn: null } },
+    {
+      type: 'compaction/summary',
+      data: {
+        compactionId: 'host4',
+        summary: [{ type: 'text', text: 'summary' }],
+        shadowedRange: { start: 6, end: 8 },
+        shadowedSeqs: [6, 7, 8],
+        omittedSeqs: [6],
+        toolResultLimits: { thresholdChars: 2048, headChars: 1536, tailChars: 448 },
+        shadowedTokenCount: 123,
+        provider: 'p',
+        model: 'm',
+      },
+    },
+    { type: 'compaction/end', data: { compactionId: 'host4', turn: null } },
+  ],
+  deriveMessages: () => [
+    { role: 'system', content: [{ type: 'text', text: 'sys' }] },
+    {
+      role: 'user',
+      source: { kind: 'compact-checkpoint', compactionId: 'host4' },
+      sourceEventSeqs: [101, 102, 6, 7, 8],
+      content: [{ type: 'text', text: 'This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context.\n\n<compacted-summary>\nsummary\n</compacted-summary>\n\n<recent-messages>\n[User] recent\n</recent-messages>' }],
+    },
+  ],
+}
+const v040z = readZones({ get: () => null }, v040Session)
+check(
+  '0.4.0-alpha.1 新检查点包装（含 omittedSeqs/toolResultLimits）仍收纳成外来 L3',
+  v040z.zones.l3.length === 1 && v040z.zones.l3[0].foreign === true && v040z.zones.l1.length === 0,
+  JSON.stringify({ l3: v040z.zones.l3.length, l1: v040z.zones.l1.length }),
+)
+check(
+  '外来检查点不把 shadowedSeqs 冒充事件号范围（那只是本次被换掉的表层节点）',
+  JSON.stringify(v040z.zones.l3[0].events) === '[null,null]',
+  JSON.stringify(v040z.zones.l3[0].events),
+)
+
+// 外来检查点的轮次范围：官方压缩从会话最前头开始，到这次最后一个被替换的节点为止。
+// 用有轮次大纲的日志算出终轮，不按“当前轮减一”猜；omittedSeqs 不影响被替换范围。
+const turnCheckpointLog = Array.from({ length: 12 }, () => null)
+turnCheckpointLog[2] = { type: 'turn/start', data: { turn: 1 } }
+turnCheckpointLog[3] = { type: 'user/message', surfaceOp: 'append', data: {} }
+turnCheckpointLog[4] = { type: 'assistant/message', data: { turn: 1 } }
+turnCheckpointLog[5] = { type: 'turn/start', data: { turn: 2 } }
+turnCheckpointLog[6] = { type: 'user/message', surfaceOp: 'append', data: {} }
+turnCheckpointLog[7] = { type: 'assistant/message', data: { turn: 2 } }
+turnCheckpointLog[8] = { type: 'compaction/start', data: { compactionId: 'host-turn' } }
+turnCheckpointLog[9] = {
+  type: 'compaction/summary',
+  data: { compactionId: 'host-turn', shadowedSeqs: [3, 4, 6, 7], omittedSeqs: [3] },
+}
+turnCheckpointLog[10] = { type: 'compaction/end', data: { compactionId: 'host-turn' } }
+const turnCheckpointSession = {
+  surface: { nodes: [9000] },
+  log: turnCheckpointLog,
+  deriveMessages: () => [{
+    role: 'user',
+    source: { kind: 'compact-checkpoint', compactionId: 'host-turn' },
+    content: [{ type: 'text', text: '宿主检查点' }],
+  }],
+}
+const turnCheckpointZones = readZones({ get: () => null }, turnCheckpointSession)
+check(
+  '外来检查点的轮次范围来自最后一个被替换节点（不是当前轮猜、不被 omittedSeqs 缩窄）',
+  JSON.stringify(turnCheckpointZones.zones.l3[0].turns) === '[1,2]',
+  JSON.stringify(turnCheckpointZones.zones.l3[0].turns),
+)
+check(
+  '没有轮次大纲时外来检查点的轮次仍留未知，不编范围',
+  JSON.stringify(v040z.zones.l3[0].turns) === '[null,null]',
+  JSON.stringify(v040z.zones.l3[0].turns),
+)
+
+// 原位剪枝：T1 的工具结果在 T2 被 pruner 换成新 seq（事件自己 data.turn 仍是 1）。
+// 轮次必须按节点事件归属，不能按新 seq 落在 T2 之后就算 T2。
+const pruneTurnLog = Array.from({ length: 24 }, () => null)
+pruneTurnLog[2] = { type: 'turn/start', data: { turn: 1 } }
+pruneTurnLog[3] = { type: 'assistant/message', data: { turn: 1 } }
+pruneTurnLog[4] = { type: 'tool/result', data: { turn: 1 } }
+pruneTurnLog[5] = { type: 'turn/start', data: { turn: 2 } }
+pruneTurnLog[8] = { type: 'tool/result', data: { turn: 1 } }
+pruneTurnLog[9] = { type: 'compaction/start', data: { compactionId: 'host-pruned' } }
+pruneTurnLog[10] = {
+  type: 'compaction/summary',
+  data: { compactionId: 'host-pruned', shadowedSeqs: [3, 4, 8] },
+}
+pruneTurnLog[11] = { type: 'compaction/end', data: { compactionId: 'host-pruned' } }
+const pruneTurnZones = readZones({ get: () => null }, {
+  surface: { nodes: [9000] },
+  log: pruneTurnLog,
+  deriveMessages: () => [{
+    role: 'user',
+    source: { kind: 'compact-checkpoint', compactionId: 'host-pruned' },
+    content: [{ type: 'text', text: '宿主检查点' }],
+  }],
+})
+check(
+  '原位剪枝换了新 seq 的旧轮工具结果仍按自身 data.turn 定轮（不把范围报晚）',
+  JSON.stringify(pruneTurnZones.zones.l3[0].turns) === '[1,1]',
+  JSON.stringify(pruneTurnZones.zones.l3[0].turns),
+)
+
+// 旧检查点节点没有 data.turn，且是 replace 而非 append：它盖到哪一轮不能从这个节点
+// 的 seq 猜。只要有一个节点定不了，整段保持未知。
+const unknownTurnLog = pruneTurnLog.slice()
+unknownTurnLog[8] = { type: 'user/message', surfaceOp: { op: 'replace', startSeq: 5, endSeq: 5 }, data: {} }
+const unknownTurnZones = readZones({ get: () => null }, {
+  surface: { nodes: [9001] },
+  log: unknownTurnLog,
+  deriveMessages: () => [{
+    role: 'user',
+    source: { kind: 'compact-checkpoint', compactionId: 'host-pruned' },
+    content: [{ type: 'text', text: '宿主检查点' }],
+  }],
+})
+check(
+  '被遮节点里有无 data.turn 的 replace 节点时，整段轮次留未知，不拿其它节点凑范围',
+  JSON.stringify(unknownTurnZones.zones.l3[0].turns) === '[null,null]',
+  JSON.stringify(unknownTurnZones.zones.l3[0].turns),
+)
 
 // 冒充的检查点：kind 对、compactionId 也有，但日志里根本没有这次压缩事务。
 // 内容是什么谁也不知道，只能当外来块留在 L1，绝不升 L3（设计约束）。
@@ -747,13 +944,26 @@ check('L3 里有一块轮号未知，但 l3 仍然可压（按块收，不看轮
 {
   // 真检查点前面还有原文：按原文处理（不进 L3、也不收进 L1），否则 l0/l1 两个区间互相污染。
   const beforeLog = []
+  const beforeCheckpoint = {
+    role: 'user', content: [{ type: 'text', text: '宿主压缩摘要' }],
+    source: { kind: 'compact-checkpoint', compactionId: 'host1' },
+  }
+  const beforeSessionLog = new Array(9001).fill(null)
+  beforeSessionLog[1] = { type: 'compaction/start', data: { compactionId: 'host1' } }
+  // 真实宿主形状：sourceEventSeqs 在事件顶层，且检查点的 [0] 是 compaction/start（不是消息）。
+  beforeSessionLog[9000] = {
+    type: 'user/message',
+    data: beforeCheckpoint,
+    surfaceOp: { op: 'replace', startSeq: 2, endSeq: 4 },
+    sourceEventSeqs: [1, 2, 3, 4],
+  }
   const beforeSession = {
     surface: { nodes: [5, 10, 9000] },
-    log: [{ type: 'compaction/start', data: { compactionId: 'host1' } }],
+    log: beforeSessionLog,
     deriveMessages: () => [
       { role: 'system', content: [{ type: 'text', text: 'sys' }] },
       { role: 'user', content: [{ type: 'text', text: '早先的问题' }] },
-      { role: 'user', content: [{ type: 'text', text: '宿主压缩摘要' }], source: { kind: 'compact-checkpoint', compactionId: 'host1' } },
+      beforeCheckpoint,
     ],
   }
   const beforeZones = readZones({ get: () => null }, beforeSession, null, (e, d) => beforeLog.push([e, d]))
@@ -764,7 +974,7 @@ check('L3 里有一块轮号未知，但 l3 仍然可压（按块收，不看轮
   )
   check('这种情形记一条 foreign-block-as-raw', beforeLog.some(([e]) => e === 'foreign-block-as-raw'), JSON.stringify(beforeLog.map(([e]) => e)))
   const rawEntry = beforeZones.zones.l0.find((n) => n.seq === 9000)
-  check('当成原文的检查点也带 originSeq（块头 ev 范围才不会丢端点）', !!rawEntry && rawEntry.originSeq === 9000, JSON.stringify(rawEntry))
+  check('当成原文的检查点 originSeq 不取 log-only 的 compaction/start（退回节点自己的 seq）', !!rawEntry && rawEntry.originSeq === 9000, JSON.stringify(rawEntry))
 
   // 回归修复 R2：这条"有来历但前面还有内容"的日志要按节点去重，不能每个 pre-step 刷一条。
   for (let i = 0; i < 3; i += 1) readZones({ get: () => null }, beforeSession, null, (e, d) => beforeLog.push([e, d]))
@@ -956,6 +1166,13 @@ const gateZones = (sizesByKey) => {
   check('zoneRangeCost 只算能压的那一段（最后一块不能压）', zoneRangeCost(tiny, 'l1') === 116)
   const enough = gateZones({ l1: [200, 200] })
   check('L1 第一块 200 > 开销：照旧可压', worthCompressing(enough, 'l1') === true)
+  const atFloor = gateZones({ l1: [139, 139] })
+  check('B3：首段正好 139（拼装地板）仍不可压——非空 title/summary 还要 2 token 且必须严格变小',
+    zoneRangeCost(atFloor, 'l1') === 139 && canCompressZone(atFloor, 'l1') === false && worthCompressing(atFloor, 'l1') === false)
+  const atThreshold = gateZones({ l1: [141, 141] })
+  check('B3：首段 141 起才是真可写下限（minimumCompressibleCost = productFloor + 2）',
+    minimumCompressibleCost('l1', {}) === 141 && canCompressZone(atThreshold, 'l1') === true && worthCompressing(atThreshold, 'l1') === true)
+  check('B3：关闭会话搜索要求后有效下限仍 +2（129→131）', minimumCompressibleCost('l1', { requireSessionQuery: false }) === 131)
   const l3tiny = gateZones({ l3: [117] })
   check('L3 单块 117：整区压成一块也盖不住开销 → 不可压', worthCompressing(l3tiny, 'l3') === false)
   const l3ok = gateZones({ l3: [400, 300] })
@@ -964,6 +1181,8 @@ const gateZones = (sizesByKey) => {
 check('地板：l0 多一行交界声明 +14', productFloor('l0', {}) === 153 && productFloor('l0', { requireSessionQuery: false }) === 143)
 check('地板：区间里每张图 +27（关掉会话搜索 +16）', productFloor('l2', {}, 2) === 139 + 54 && productFloor('l2', { requireSessionQuery: false }, 1) === 145)
 check('地板常量与函数一致（改一处漏一处会红）', PRODUCT_FLOOR.blockQuery === 139 && PRODUCT_FLOOR.l0Extra === 14)
+check('writableTurns 给出真正可写的全部轮号（去重、升序、不含空轮/缺轮）',
+  writableTurns({ currentTurn: 5, turnStarts: [], turnNotes: [{ turn: 3, reason: 'missing' }], zones: { l0: [{ seq: 1, turn: 1 }, { seq: 2, turn: 2 }, { seq: 3, turn: 3 }, { seq: 4, turn: 4 }, { seq: 5, turn: 1 }] } }, 0).join(',') === '1,2,4')
 }
 
 // 2026-11-09：锚点写错时的拒因也不能再让人去抄一个固定示例轮号（与 compress 的 checkShape 同一类坑）。

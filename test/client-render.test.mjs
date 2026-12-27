@@ -268,8 +268,75 @@ check('设置页复用同一份表单渲染（语言跟随）',
 const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 check('渲染器按语言二选一（label/detailEn 仍保留两套）', source.includes("zh ? item.label : item.labelEn") && source.includes('item.detailEn'))
 
+// —— B6 / B7：设置页的可访问性属性与整数校验（带可重放 state 的迷你 React 钩子） ——
+{
+  const hooks = []
+  let hookIndex = 0
+  const iReact = {
+    createElement: fakeReact.createElement,
+    useState(init) {
+      const i = hookIndex++
+      if (!(i in hooks)) hooks[i] = typeof init === 'function' ? init() : init
+      return [hooks[i], (next) => { hooks[i] = typeof next === 'function' ? next(hooks[i]) : next }]
+    },
+    useEffect() {},
+    useMemo(fn) { return fn() },
+    useRef(init) {
+      const i = hookIndex++
+      if (!(i in hooks)) hooks[i] = { current: init }
+      return hooks[i]
+    },
+  }
+  const imod = captured.factory((name) => {
+    if (name === 'react') return iReact
+    throw new Error('unexpected require: ' + name)
+  })
+  const ihost = makeHost()
+  ihost.services.locale = makeLocale('zh')
+  imod.apply(ihost.ctx)
+  const row = ihost.find('plugins.row.config')
+  const mutations = []
+  const form = {
+    state: { revision: 7, writable: true, status: 'ready', value: { keepTurns: 3 } },
+    mutate: async (ops, revision) => { mutations.push({ ops, revision }); return true },
+  }
+  const view = () => { hookIndex = 0; return row.comp({ view: 'page', form }) }
+  const all = (root, pred, out = []) => {
+    if (root === null || root === undefined || root === false) return out
+    if (Array.isArray(root)) { for (const child of root) all(child, pred, out); return out }
+    if (typeof root !== 'object') return out
+    if (pred(root)) out.push(root)
+    if (Array.isArray(root.children)) for (const child of root.children) all(child, pred, out)
+    return out
+  }
+  const plain = (root) => { const s = []; append(s, root); return s.join('') }
+  const tree = view()
+  const inputs = all(tree, (n) => n.type === 'input')
+  const numbers = inputs.filter((n) => n.props.type === 'number')
+  check('B6：18 个输入控件都有无障碍名称（中文 label）',
+    inputs.length === 18 && inputs.every((n) => typeof n.props['aria-label'] === 'string' && n.props['aria-label'].length > 0),
+    `inputs=${inputs.length} names=${inputs.map((n) => n.props['aria-label']).join('|')}`)
+  check('B6：数字输入不再写 outline:none，并保留可见焦点轮廓的空间', numbers.length === 12 && numbers.every((n) => n.props.style.outline !== 'none' && n.props.style.outlineOffset),
+    JSON.stringify(numbers[0] && numbers[0].props.style))
+  const detailButtons = all(tree, (n) => n.type === 'button' && typeof n.props['aria-controls'] === 'string')
+  const detailIds = new Set(all(tree, (n) => n.type === 'div' && typeof n.props.id === 'string').map((n) => n.props.id))
+  check('B6：18 个详情按钮都有 aria-expanded 与有效 aria-controls',
+    detailButtons.length === 18 && detailButtons.every((n) => typeof n.props['aria-expanded'] === 'boolean' && detailIds.has(n.props['aria-controls'])),
+    `buttons=${detailButtons.length} ids=${detailIds.size}`)
+  const keepInput = numbers.find((n) => n.props['aria-label'] === '原文区留住最后几轮')
+  check('B7：keepTurns 输入在页面上确实被标记为整数约束', !!keepInput && keepInput.props.step === 1 && keepInput.props.min === 1 && keepInput.props.max === 50)
+  keepInput.props.onChange({ target: { value: '2.9' } })
+  const afterEdit = view()
+  const saveButton = all(afterEdit, (n) => n.type === 'button' && plain(n).trim() === '保存')[0]
+  await saveButton.props.onClick()
+  const afterSave = view()
+  check('B7：keepTurns=2.9 不提交给宿主，并显示“必须是整数”错误',
+    mutations.length === 0 && plain(afterSave).includes('原文区留住最后几轮（必须是整数）'),
+    `mutations=${JSON.stringify(mutations)} text=${plain(afterSave).slice(0, 300)}`)
+}
+
 if (failed) {
   console.error(`client 渲染断言 ${failed} 项失败`)
   process.exit(1)
 }
-console.log('client 渲染与语言跟随冒烟全部通过（54 项）')
+console.log('client 渲染与语言跟随冒烟全部通过（59 项）')

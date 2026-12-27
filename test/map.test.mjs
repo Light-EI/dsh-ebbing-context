@@ -8,6 +8,7 @@
 //   ② 每段的标题（块表：序号 + 区 + 覆盖轮次 + 每块 token + 标题）
 //   ③ 可压区间（to 能抄什么），以及压缩须知
 import { renderMap } from '../lib/map.js'
+import { messageTokens } from '../lib/tokens.js'
 
 let failed = 0
 let total = 0
@@ -130,16 +131,16 @@ check('root-line 须知：只印到线那条（继续任务）',
 check('子代理两种场景的须知同一条（轮首/到线行为一致）',
   sceneText('sub-start') === sceneText('sub-line') && /子代理的压缩只为腾地方/.test(sceneText('sub-start')))
 // 用户要求（2026-11-09）：地图不能再给「可写 to=T124–T130」这种可照抄形态——模型会把它整个抄进 to。
-// 改成「可写 to 的轮号：T124…T130」，并明确「写哪个号就压到哪个号」。
+// 改成逐项列真能写的轮号，并明确「写哪个号就压到哪个号」。空轮/缺轮不能算进去。
 // 用户定稿：压不压看“可预见未来是否还需要”，旧块自身已闭环不等于当前任务不再需要。
 check('压缩须知：最大号只是上界，要压就压在可预见未来不再需要的部分',
   /地图列出的最大号只是上界/.test(text) && /要压就压在可预见未来不再需要的部分/.test(text)
     && /自身已经闭环、但正在推进的任务还要用到的，也留着/.test(text)
     && !/要压就压已经完成的部分/.test(text)
     && !/没有理由就写最老的号/.test(text) && !/没有把握就取小的/.test(text) && !/先压一小段/.test(text))
-check('地图的 to 写法不再给出可照抄的区间（l0 用「可写 to 的轮号：T1…T2」，l1/l2 用「可写 to 的序号：1…N」）',
+check('地图的 to 写法不再给出可照抄的区间（l0 逐项列轮号，l1/l2 用「可写 to 的序号：1…N」）',
   !/可写 to=T\d+–T\d+/.test(text) && !/可写 to=1–\d+/.test(text))
-check('地图给出 l0 的轮号写法', /可写 to 的轮号：T\d+…T\d+|可写 to 的轮号：T\d+（|暂不可用/.test(text))
+check('地图给出 l0 的轮号写法', /可写 to 的轮号：T\d+(?:、T\d+)*（|暂不可用/.test(text))
 check('地图给出 l1/l2 的块序号写法', /可写 to 的序号：\d+…\d+|可写 to 的序号：\d+（|暂不可用/.test(text))
 // 外来块（没有块头）的出身：查不到压缩事务时必须在地图上说明，否则模型只看到"什么都压不动"。
 const ckSession = {
@@ -193,9 +194,9 @@ const longGapCtx = {
 const longGapText = renderMap(longGapCtx, agent, config, usage).text
 check('缺轮时单独列出「写不得」的轮号', /缺的轮号 T3/.test(longGapText) && /写不得/.test(longGapText), longGapText.slice(0, 600))
 // 回归修复：可写的 to 不能把缺轮号包进去（之前同一行里既写 T2–T3、又说 T3 写不得）。
-// 断言三件事：有可写区间、区间里没有缺轮号、不出现 T2–T2 这种同值区间（回归修复）。
+// 断言三件事：有可写清单、清单里没有缺轮号、不出现 T2–T2 这种同值区间（回归修复）。
 check('可写轮号不含缺轮号（T3 缺 → 上界退到 T2）',
-  /可写 to 的轮号：T\d+(?:…T\d+)?（/.test(longGapText) && !/可写 to 的轮号：[^（]*T3/.test(longGapText)
+  /可写 to 的轮号：T\d+(?:、T\d+)*（/.test(longGapText) && !/可写 to 的轮号：[^（]*T3/.test(longGapText)
     && !/可写 to 的轮号：T(\d+)…T\1/.test(longGapText),
   longGapText.slice(0, 600))
 // 设计约束 裁定：l0 行的括号里要带上取舍口径，别让"可写"看起来像"该压"。
@@ -203,8 +204,40 @@ check('可写轮号不含缺轮号（T3 缺 → 上界退到 T2）',
 {
   const l0Line = longGapText.split('\n').find((l) => l.startsWith('l0')) || ''
   check('l0 行的括号里说明"只压已经收尾的、还在推进的留着"',
-    /可写 to 的轮号：T\d+(?:…T\d+)?（[^）]*只压已经收尾、结果已落地的内容；但正在推进任务需要的重要内容，即便自身已经闭环，也需要留下[^）]*）/.test(l0Line),
+    /可写 to 的轮号：T\d+(?:、T\d+)*（[^）]*只压已经收尾、结果已落地的内容；但正在推进任务需要的重要内容，即便自身已经闭环，也需要留下[^）]*）/.test(l0Line),
     l0Line.slice(0, 700))
+}
+
+// 空轮（有 turn/start、表层上没有原文）不能出现在“可写 to 的轮号”里。
+// 旧写法给一个连续范围 T1…T5，里面夹着空的 T2，模型照抄必被 resolveTurnAnchor 拒。
+{
+  const shape = [{ turn: 1, n: 2 }, { turn: 2, n: 0 }, { turn: 3, n: 2 }, { turn: 4, n: 2 }, { turn: 5, n: 2 }, { turn: 6, n: 0 }, { turn: 7, n: 2 }]
+  const log = []
+  const nodes = []
+  const msgs = []
+  let seq = 1
+  for (const { turn, n } of shape) {
+    log[seq++] = { type: 'turn/start', data: { turn }, seq: seq - 1 }
+    for (let i = 0; i < n; i += 1) {
+      const msg = { role: 'user', content: [{ type: 'text', text: '字'.repeat(200) }] }
+      log[seq] = { type: 'user/message', data: msg, seq }
+      nodes.push(seq)
+      msgs.push(msg)
+      seq += 1
+    }
+  }
+  const emptyTurnSession = {
+    surface: { nodes },
+    log,
+    deriveMessages: () => msgs.slice(),
+    deriveEventMessage: (ev) => (ev && ev.type === 'user/message' ? ev.data : null),
+  }
+  const emptyTurnCtx = { get: () => null, sessions: { get: () => emptyTurnSession } }
+  const emptyTurnText = renderMap(emptyTurnCtx, agent, { ...config, keepTurns: 0 }, usage).text
+  const l0Line = emptyTurnText.split('\n').find((l) => l.startsWith('l0 ')) || ''
+  check('B4：空轮不出现可写轮号清单里（只列 T1、T3、T4、T5）',
+    /可写 to 的轮号：T1、T3、T4、T5（/.test(l0Line) && !/可写 to 的轮号：[^（]*T2/.test(l0Line)
+      && !/可写 to 的轮号：[^（]*T6/.test(l0Line), l0Line)
 }
 
 // 只有一个可写轮时写单值 `可写 to=T1（`，不能写成 `T1–T1`（回归修复）。
@@ -311,6 +344,52 @@ check('这句提示只许出现一次（曾因两处拼接写成两遍）', (orp
   const l1Line = (tinyText.split('\n').find((line) => line.startsWith('l1 ')) || '')
   check('L1 只有小块时地图写清"盖不住改写开销"', /盖不住一块的最小产物成本/.test(l1Line), l1Line)
   check('L1 只有小块时不再给出可写 to', !/可写 to 的序号/.test(l1Line), l1Line)
+  // B3：拼装地板 139 并不是“真能写”的下限——非空的 title/summary 至少再占 2 token，
+  // 且收益校验要求压后严格小于被压段。地图不能在 139/140 时把 to=1 写成可写。
+  {
+    const W = (n, ch = '原') => ch.repeat(n)
+    const build = (n) => {
+      const log = []
+      const ns = []
+      const ms = []
+      let s = 1
+      log[s++] = { type: 'turn/start', data: { turn: 1 }, seq: 1 }
+      let m = { role: 'user', content: [{ type: 'text', text: W(60) }] }
+      log[s] = { type: 'user/message', data: m, seq: s++ }; ns.push(s - 1); ms.push(m)
+      log[s++] = { type: 'turn/start', data: { turn: 2 }, seq: s - 1 }
+      m = { role: 'user', content: [{ type: 'text', text: W(410) }] }
+      log[s] = { type: 'user/message', data: m, seq: s++ }; ns.push(s - 1); ms.push(m)
+      m = { role: 'user', content: [{ type: 'text', text: W(410) }] }
+      log[s] = { type: 'user/message', data: m, seq: s++ }; ns.push(s - 1); ms.push(m)
+      const text1 = `〔L1｜T1｜ev 2–2〕甲\nhead\n\n<compacted-summary>${W(n)}</compacted-summary>`
+      m = { role: 'user', source: { kind: 'compact-checkpoint', compactionId: 'x1' }, content: [{ type: 'text', text: text1 }] }
+      log[s] = { type: 'user/message', data: m, seq: s++ }; ns.push(s - 1); ms.push(m)
+      m = { role: 'user', source: { kind: 'compact-checkpoint', compactionId: 'x2' }, content: [{ type: 'text', text: '〔L1｜T1｜ev 2–2〕乙\nhead\n\n<compacted-summary>' + '长'.repeat(100) + '</compacted-summary>' }] }
+      log[s] = { type: 'user/message', data: m, seq: s++ }; ns.push(s - 1); ms.push(m)
+      const ss = {
+        surface: { nodes: ns },
+        log,
+        deriveMessages: () => ms.slice(),
+        deriveEventMessage: (ev) => (ev && ev.type === 'user/message' ? ev.data : null),
+      }
+      return { ss, cost: messageTokens({ content: [{ type: 'text', text: text1 }] }) }
+    }
+    let atFloor = null
+    let writable = null
+    for (let n = 100; n < 400 && (!atFloor || !writable); n += 1) {
+      const built = build(n)
+      if (built.cost === 139 && !atFloor) atFloor = built
+      if (built.cost === 141 && !writable) writable = built
+    }
+    const lineOf = (built) => {
+      const c = { sessions: { get: () => built.ss }, get: () => null }
+      return (renderMap(c, agent, { ...config, keepTurns: 0 }, usage).text.split('\n').find((l) => l.startsWith('l1 ')) || '')
+    }
+    check('B3：首块正好 139（拼装地板）时地图不把 to=1 写成可写',
+      !!atFloor && /^l1\s+暂不可用/.test(lineOf(atFloor)) && !/可写 to/.test(lineOf(atFloor)), atFloor ? lineOf(atFloor) : 'no 139 fixture')
+    check('B3：首块 141（带非空标题/摘要真能压）时才列 to=1',
+      !!writable && /可写 to 的序号：1/.test(lineOf(writable)), writable ? lineOf(writable) : 'no 141 fixture')
+  }
   // 可压时必须把摘要正文上限、摘要+标题预算和差额公式写出来（设计意图回归修复 的预算口径）。
   {
     const bigNodes = [1, 2, 3]
@@ -533,7 +612,7 @@ check('这句提示只许出现一次（曾因两处拼接写成两遍）', (orp
   check('占用达到总长线：地图说明 keepTurns 临时按 0 生效',
     /keepTurns 本步按 0 生效/.test(overText) && /已达到总长线 75%/.test(overText) && /配置是 2/.test(overText), overText.slice(0, 900))
   check('自动降 0 后最近已结束轮进入可写范围（当前轮仍不出现）',
-    /可写 to 的轮号：T1/.test(overText) && /T1…T2/.test(overText) && !/可写 to 的轮号：[^（]*T3/.test(overText), overText.split('\n').filter((l) => /^l0/.test(l)).join('\n'))
+    /可写 to 的轮号：T1、T2（/.test(overText) && !/可写 to 的轮号：[^（]*T3/.test(overText), overText.split('\n').filter((l) => /^l0/.test(l)).join('\n'))
   check('l0 最大号只讲后果：写到上限会把整段压完整，保留两端成本事实',
     /T1 单独是 \d+ token；写到上限 T2 的后果是将压完整段（合计 \d+ token），细节只留在摘要里/.test(overText), overText.split('\n').find((l) => /^l0/.test(l)) || '')
   check('运行时覆盖不写回配置', autoCfg.keepTurns === 2)

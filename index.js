@@ -10,7 +10,18 @@ import { DEFAULTS, NAME, validateConfig, migrateConfig } from './lib/config.js'
 import { renderMap } from './lib/map.js'
 import { estimateTokens } from './lib/tokens.js'
 import { issue, forget } from './lib/license.js'
-import { openCompaction, readZones, zoneOrderFault, worthCompressing, keepTurnsState, eventLogOf, projectionValueOf } from './lib/blocks.js'
+import { openCompaction, readZones, zoneOrderFault, worthCompressing, keepTurnsState } from './lib/blocks.js'
+import {
+  readSessionEvents,
+  readContextWindow,
+  readUsedTokens,
+  readReservedTokens,
+  budgetFromWindow,
+  isSubagent,
+  promptAudience,
+  attachRequestFailures,
+  hasTool,
+} from './lib/host/index.js'
 import { runCompress } from './lib/compress.js'
 import { userMessage } from './lib/messages.js'
 import { rememberFold, forgetFold, foldCallRecordEx, callNodeOf, FOLD_KIND } from './lib/callfold.js'
@@ -111,7 +122,6 @@ function ebbingPrompt(config, subagent = false) {
     '不压的代价：写满之后服务端会直接以超出窗口拒掉整轮请求。',
   ].join('')
 }
-const CONTEXT_WINDOW_EXCEEDED = 'CONTEXT_WINDOW_EXCEEDED'
 // 提醒的来源标记。用宿主已登记的 `cordis-host-runner`：Client 的 turn-trigger 卡片
 // 按 source.kind 选标题与图标（dsh-client-ui-chat 的 chat-client.js 里，这个 kind
 // 映射到「插件状态更新」+ plugin 图标）；用自造的 kind 会落回默认的「收到执行请求」，
@@ -124,16 +134,21 @@ const NOTICE_KIND = 'cordis-host-runner'
 // UI 上仍旧走宿主已登记的 cordis-host-runner 那套渲染，看起来还是"插件状态更新"。
 // 为什么不用 assistant/message：它不能带 sourceEventSeqs，连插入都做不到（session-surface.ts:336）。
 const MARKER_KIND = 'ebbing-context-marker'
+// 到线提醒的旧地图被压缩后用来的“过期校正”：它不催压、不算新提醒，也不是用户开口。
+// 单独一个 kind，避免被只数提醒的路径/UI 误认成第二次到线提醒。
+const CORRECTION_KIND = 'ebbing-context-notice'
 // noteUserSpoke() 用它判断"这一步认领到的消息是不是我们写的"。
 // 折叠短注也是一种"我们自己写的 user/message"。不登记它的话，pre-step 会把它当成
 // 用户真的开口了（foreign 判定），于是下一轮叫醒规则整段失效。
-const OUR_KINDS = new Set([NOTICE_KIND, MARKER_KIND, FOLD_KIND])
-// 反向白名单（2026-11-21 用户裁定）：只认这三种 kind 是用户真的开口。
+const OUR_KINDS = new Set([NOTICE_KIND, MARKER_KIND, FOLD_KIND, CORRECTION_KIND])
+// 反向白名单（2026-11-21 用户裁定；2026-12-27 回归修复后补 im）：只认这些 kind 是用户真的开口。
 // 以前是枚举宿主非用户 kind，漏一个（skill-catalog / subagent-settled / time-context…）
 // 就会把宿主注入误当用户插话，叫醒轮被降成 plain、回执反过来说“继续任务”。
 // 宿主的注入类型会继续长，枚举补不完；未知 kind 现在一律不算用户。
 // 没有 source 的消息仍按用户处理：老宿主/测试桩可能没有 source，不能把真用户漏掉。
-const USER_KINDS = new Set(['user', 'user-question-reply', 'schedule'])
+// 官方 IM 连接器（experimental/im）把真人输入写成 source.kind='im'（form 可为 relay），
+// 是用户真的开口，不是宿主注入，故列入；latest-reminder 等仍不能加入。
+const USER_KINDS = new Set(['user', 'user-question-reply', 'schedule', 'im'])
 // 0.3.0 chat preset 在含真人消息的步追加的 `latest-reminder` 是 user-role 来源，但不是人的指令；
 // 不要把它加进 USER_KINDS，否则叫醒轮会被误降成 plain。真实用户消息仍是 `user`。
 // 折叠注/超窗提示/读表失败提示带这行通用哨兵；提醒用下面的 REMINDER_HEADER。
@@ -317,7 +332,7 @@ export function apply(ctx, rawConfig = {}) {
   const pendingByAgent = new Map() // agentId -> { signal, record }：只为清理异常收场留下的孤儿
   // agentId -> { turn, count }：这一轮报了超限，以及连着第几次。
   // 为什么要计数（设计约束）：宿主自带的压缩默认开着（auto: true），
-  // 它会在同一条 request-error 上自己救一次并返回 retry。我们要是当场就宣布"没救"、
+  // 它会在同一次请求失败上自己救一次并返回 retry。我们要是当场就宣布"没救"、
   // 顺手把自动续作缴械，那句话就是假话——所以第一次只给中性提示，连着第二次才认死。
   // 成功收尾（turn-stopping 会来）就清零，下一次超限重新从"可能能自愈"开始。
   const overflowSaid = new Map()
@@ -539,7 +554,9 @@ export function apply(ctx, rawConfig = {}) {
         )
       }
     }
-    // 每一步只扫一次表层：三个用途共用这一份（判大纲损坏 / 区超限 / 哪几层压得动）。
+    // 正常情况下每一步只扫一次表层：三个用途共用这一份（判大纲损坏 / 区超限 / 哪几层压得动）。
+    // 只有 foldPending 真折掉一对节点后重读一次（下面的 folded 分支）——否则快照还带
+    // 已消失的 call/result seq，会把同一 pre-step 新登记的 pending 在收尾误杀。
     // 以前这三处各扫一遍，长会话每轮要做上百万次比较（设计约束）。
     beginUsageStep(payload.agent.id, payload.turn, payload.step, ctx.sessions.get(payload.agent.id))
     currentSteps.set(payload.agent.id, { turn: payload.turn, step: payload.step })
@@ -561,7 +578,18 @@ export function apply(ctx, rawConfig = {}) {
       // 先收上一次 compress 的调用记录：这一步仍在同一个 turn 内，且在下一次请求之前，
       // 所以那份参数副本不会再被发出去一次。
       // 折叠只是收拾我们自己的回执，不算'打扰'：关掉子代理通知时也要折（回归修复）。
-      foldPending(ctx, config, foldQueues, payload, log)
+      const folded = foldPending(ctx, config, foldQueues, payload, log)
+      if (folded) {
+        // 折叠刚把尾部 call+result 换成一个短注节点。stepZones 在折叠前读的那份还包含
+        // 两个已消失的 seq；同一 pre-step 若又登记 pending，收尾的过期检查会把它误判成
+        // “宿主压缩过”而丢掉提醒。折叠只发生在新压缩成功后的下一步，这里重读一次表层。
+        try {
+          stepZones = readZones(ctx, ctx.sessions.get(payload.agent.id), payload.agent, log)
+        } catch (error) {
+          stepZones = null
+          if (typeof log === 'function') log('read-zones-after-fold-failed', { error: errText(error) })
+        }
+      }
       // 这里不再顺手剪工具返回。宿主的剪枝是「压缩的前置步骤」（pressure 越过阈值
       // 或 context-overflow 时才叫），我们与它同构：只在 compress 里剪一次。
       // 想每步都剪的话会越权改写模型正在用的内容，而且剪掉的内容不一定取得回来
@@ -611,8 +639,12 @@ export function apply(ctx, rawConfig = {}) {
         if (!modeGate.works(stopAgent)) return
       }
       if (payload && payload.signal && payload.signal.aborted) return
+      // 到线内联提醒可能在本轮某步写下了旧地图，随后宿主溢出压缩把它替换掉了一半内容。
+      // 收尾时再检查一次：旧提醒若还在表层，补一句“地图过期”的校正，免得下一轮照旧轮号压。
+      // 会话搜索被关时压缩工具本来停用，不补一句让模型去调用 unavailable 工具的校正。
+      if (!stopAgent || !missingSessionQuery(ctx, config, stopAgent)) correctStaleLineNotice(ctx, config, reminded, payload, log)
       if (isSubagent(ctx, payload.agent) && !(config.notice && config.notice.notifySubagents)) {
-        // 静默子代理也要清超窗计数：它同样会走 request-error 记一笔，而收尾被这里早退，
+        // 静默子代理也要清超窗计数：它同样会走请求失败事件记一笔，而收尾被这里早退，
         // 攒两次就变成"连着两轮超窗"、误停它的自动续作（回归修复）。
         if (payload.agent && payload.agent.id) overflowSaid.delete(payload.agent.id)
         if (payload.agent && payload.agent.id) currentSteps.delete(payload.agent.id)
@@ -651,71 +683,67 @@ export function apply(ctx, rawConfig = {}) {
   // 真的超了：只报一句，不自动压缩、不重试、不改写历史。
   // 同一轮只报一条：宿主可能在同一轮里重试多次，不去重会把这句话刷屏。
   // 两次判定（设计约束）：宿主的 compaction-basic 默认 auto: true，它会在
-  // 同一条 request-error 上做 overflow 恢复并返回 retry。第一次超限就宣布"没救"是假话，
+  // 同一次失败上做 overflow 恢复并返回 retry。第一次超限就宣布"没救"是假话，
   // 所以第一次只给中性提示（不 disarm）；连着第二次还超，才认死并停掉自动续作。
-  ctx.on('agent/request-error', async (payload, next) => {
-    // 这个 waterfall 不兜异常（宿主的 emit 兜、waterfall 不兜）：任何一步抛错都会让
-    // 这一轮以 error 收场，而且用户看不到超限那句提示。所以整段包起来。
-    try {
-      // 不支持会话不写超窗提示、不 disarm goal；连计数都不碰。
-      const errorAgent = payload && payload.agent
-      if (errorAgent && !modeGate.works(errorAgent)) {
-        if (modeGate.needsProbe(errorAgent)) {
-          try { await modeGate.ensure(errorAgent) } catch {}
-        }
-        if (!modeGate.works(errorAgent)) return next()
+  //
+  // 宿主请求失败事件与载荷解析在 lib/host/request-*.js：
+  // 0.4.0-alpha.1+ 的适配器只订阅 `agent/request-finish`，旧宿主适配器只订阅
+  // `agent/request-error`，无法判定版本时才由桥接适配器保守地同时接两代。
+  // 核心只处理归一化后的超窗事件：不支持会话不写提示、不 disarm goal。
+  const handleRequestFailureEvent = async ({ overflow, agent, turn, logEvent, signal }) => {
+    const errorAgent = agent
+    let active = true
+    if (errorAgent && !modeGate.works(errorAgent)) {
+      if (modeGate.needsProbe(errorAgent)) {
+        try { await modeGate.ensure(errorAgent) } catch {}
       }
-      if (payload && payload.signal && payload.signal.aborted) return next()
-      const code = payload.failure && payload.failure.code
-      if (code === CONTEXT_WINDOW_EXCEEDED) {
-        const id = payload.agent.id
-        const turn = typeof payload.turn === 'number' ? payload.turn : null
-        const prev = overflowSaid.get(id)
-        // 同一轮里宿主可能重试多次（每次失败都派一次 request-error）：只记一次，
-        // 否则一轮五次重试就会被数成"连着两轮"，第一次超窗就缴了自动续作。
-        const repeat = Boolean(prev && prev.turn === turn)
-        const count = repeat ? prev.count : (prev ? prev.count + 1 : 1)
-        overflowSaid.set(id, { turn, count })
-        if (!repeat && count === 1) {
-          log('overflow-first', { agent: id, turn })
-          try {
-            appendNotice(ctx, id,
-              '〔Ebbing Context 超窗提示 · 插件注入，不是用户说的话〕\n' + OWN_SENTINEL + '\n' +
-              '上下文超出窗口，这一轮被服务端拒掉了。宿主自带的压缩如果开着，它可能自己救一次、' +
-              '然后这一轮照常继续——如果下一轮恢复正常，请忽略这句话。' +
-              '要是连着两轮都被服务端拒掉，我会再报一次，那时才真的压不动。', log)
-          } catch (error) {
-            log('request-error', { agent: id, error: String((error && error.message) || error) })
-          }
-        } else if (!repeat && count === 2) {
-          // 连着第二次：这时候才停。超限就停是不让 goal 自动续作一轮一轮地重新撞上去。
-          // disarm 只摘掉「自动续作」这层权限，不动 goal 的落盘状态与人可见的 revision，人随时能 resume。
-          try {
-            const goals = ctx.get('goals')
-            if (goals && typeof goals.disarm === 'function') goals.disarm(payload.agent)
-          } catch {}
-          log('overflow-dead', { agent: id, turn })
-          try {
-            appendNotice(ctx, id,
-              '〔Ebbing Context 超窗提示 · 插件注入，不是用户说的话〕\n' + OWN_SENTINEL + '\n' +
-              '连着两轮都超出窗口，停在这里、不会自动重试；自动续作也已经停掉。' +
-              '现在每次请求都还会超窗口，compress 要依附在一次成功的请求上才调得动，所以插件此刻压不动。' +
-              '建议把 maxTokens 调小，或者换一个窗口更大的模型，然后发一句话继续。' +
-              '如果这两条都做不到，要不要用宿主自带的压缩由你决定——它会把分层拍平（表层上只剩它写的那段摘要，我们的块不再出现），' +
-              '原文事件仍在会话日志里，装了会话搜索时可以按事件号读回来。', log)
-          } catch (error) {
-            // 报错本身宁可不报，也不能让这一轮死得无声无息。
-            log('request-error', { agent: id, error: String((error && error.message) || error) })
-          }
-        }
-      }
-    } catch (error) {
-      try {
-        log('request-error-handler', { error: String((error && error.message) || error) })
-      } catch {}
+      if (!modeGate.works(errorAgent)) active = false
     }
-    return next()
-  })
+    // 冷 mode 探测是异步的：等它回来时这一轮可能已经被用户取消（或 prompt 已 abort）。
+    // 取消后的失败事件不能落一条持久的超窗提示，更不能推进「连续两次」计数/停掉 goal。
+    if (signal && signal.aborted) return
+    if (!active || !overflow) return
+    const id = errorAgent.id
+    const prev = overflowSaid.get(id)
+    // 同一轮里宿主可能重试多次（每次失败都派一次）：只记一次，
+    // 否则一轮五次重试就会被数成"连着两轮"，第一次超窗就缴了自动续作。
+    const repeat = Boolean(prev && prev.turn === turn)
+    const count = repeat ? prev.count : (prev ? prev.count + 1 : 1)
+    overflowSaid.set(id, { turn, count })
+    if (!repeat && count === 1) {
+      log('overflow-first', { agent: id, turn })
+      try {
+        appendNotice(ctx, id,
+          '〔Ebbing Context 超窗提示 · 插件注入，不是用户说的话〕\n' + OWN_SENTINEL + '\n' +
+          '上下文超出窗口，这一轮被服务端拒掉了。宿主自带的压缩如果开着，它可能自己救一次、' +
+          '然后这一轮照常继续——如果下一轮恢复正常，请忽略这句话。' +
+          '要是连着两轮都被服务端拒掉，我会再报一次，那时才真的压不动。', log)
+      } catch (error) {
+        log(logEvent, { agent: id, error: String((error && error.message) || error) })
+      }
+    } else if (!repeat && count === 2) {
+      // 连着第二次：这时候才停。超限就停是不让 goal 自动续作一轮一轮地重新撞上去。
+      // disarm 只摘掉「自动续作」这层权限，不动 goal 的落盘状态与人可见的 revision，人随时能 resume。
+      try {
+        const goals = ctx.get('goals')
+        if (goals && typeof goals.disarm === 'function') goals.disarm(errorAgent)
+      } catch {}
+      log('overflow-dead', { agent: id, turn })
+      try {
+        appendNotice(ctx, id,
+          '〔Ebbing Context 超窗提示 · 插件注入，不是用户说的话〕\n' + OWN_SENTINEL + '\n' +
+          '连着两轮都超出窗口，停在这里、不会自动重试；自动续作也已经停掉。' +
+          '现在每次请求都还会超窗口，compress 要依附在一次成功的请求上才调得动，所以插件此刻压不动。' +
+          '建议把 maxTokens 调小，或者换一个窗口更大的模型，然后发一句话继续。' +
+          '如果这两条都做不到，要不要用宿主自带的压缩由你决定——它会把分层拍平（表层上只剩它写的那段摘要，我们的块不再出现），' +
+          '原文事件仍在会话日志里，装了会话搜索时可以按事件号读回来。', log)
+      } catch (error) {
+        // 报错本身宁可不报，也不能让这一轮死得无声无息。
+        log(logEvent, { agent: id, error: String((error && error.message) || error) })
+      }
+    }
+  }
+  attachRequestFailures(ctx, handleRequestFailureEvent, log)
 }
 
 function foldQueueFor(queues, agentId) {
@@ -746,7 +774,7 @@ export function foldPending(ctx, config, queues, payload, log) {
     const session = ctx.sessions.get(id)
     if (!session) return
     if (!queue || queue.size === 0) return
-    const r = foldCallRecordEx(session, queue, config)
+    const r = foldCallRecordEx(session, queue, config, ctx)
     if (r.note) {
       log('fold-call-record', { agent: id })
       // 折叠只替换尾部的「调用 + 返回」两条 raw 节点，三层块的 seq 一个都没动；
@@ -757,7 +785,7 @@ export function foldPending(ctx, config, queues, payload, log) {
       queue.lastError = null
       queue.lastSkip = null
       queue.failures = 0
-      return
+      return true
     }
 
     // 下面是"折不掉"：这些情形都不会自己好转，也不会靠重试变好。
@@ -810,64 +838,12 @@ const FOLD_REASON_TEXT = {
 // 既不额外多算一遍，也不会拿开头那一步的旧数字去说话。
 // 轮次大纲损坏的判定（设计约束）：只有"日志在手、且与表层自相矛盾"才算损坏。
 // 日志里根本没有 turn/start（测试桩、或宿主换了装载方式）时宁可先不动——那是"看不到"，不是"矛盾"。
-// 是不是子代理？
-// rc.1（有 `agents.roots()`）：运行期根身份是权威——只要这个 agent 在 roots() 里，它就是"用户正在聊的会话"，
-//   哪怕会话头说它是子代理（典型：子代理会话被以根身份恢复，运行期 owner 已经丢了）。这时保持老行为：
-//   按根处理、照常写标记/提醒。roots() 拿不到或为空时再看会话头（少见：测试桩/老宿主）。
-// rc.2（`roots()` 已删除）：只能看持久化会话头 + 运行期 options：
-//   - `origin === 'subagent'` 是权威分类（SessionHeader 注释明确说 parentSession 不能用来判）；
-//   - `delegationDepth` / `options.subagentDepth > 0` 作次级证据：宿主只在 spawn 子代理时写
-//     （child-agent 的 resolveChildDepth = 父 depth + 1），根会话（含开启 AgentTeam 的根会话）不会 >0；
-//     宿主自己的口径是 max(header.delegationDepth, options.subagentDepth)（depth.ts），两边都读；
-//   - 头里既没 origin 也没 depth 的老日志：rc.2 只能按根处理（宁可多写标记，也不让主会话静默）。
-// 调用点拿到的 agent 可能只有 id（turn-stopping 载荷不保证带完整对象），所以先从 agent.session 取，
-// 取不到再用 ctx.sessions.get(agent.id)；roots() 兜底按 id 比而不是对象身份。
-function isSubagent(ctx, agent) {
-  try {
-    const id = agent && agent.id
-    // 载荷没带 agent（turn-stopping 契约不保证带）：无法判定就按根处理，绝不静默主会话。
-    // 旧代码在 id 缺失时 roots.some 无匹配 → 判子代理（更早的 includes 形态同样恒真），
-    // 会把主会话误判成子代理、整轮收尾（flushNotice/settleGrowth/markNextTurn）全跳过——回归修复。
-    if (!id) return false
-    const agents = ctx.agents || (typeof ctx.get === 'function' ? ctx.get('agents') : null)
-    if (agents && typeof agents.roots === 'function') {
-      const roots = agents.roots()
-      if (!Array.isArray(roots) || roots.length === 0) return false
-      return !roots.some((root) => root === agent || (root && id && root.id === id))
-    }
-    const session =
-      (agent && agent.session) ||
-      (id && ctx.sessions && typeof ctx.sessions.get === 'function' ? ctx.sessions.get(id) : null)
-    const header = session && session.header
-    if (header && header.origin === 'subagent') return true
-    let depth = 0
-    if (header && typeof header.delegationDepth === 'number' && Number.isSafeInteger(header.delegationDepth)) {
-      depth = header.delegationDepth
-    }
-    const runtimeDepth = agent && agent.options ? agent.options.subagentDepth : undefined
-    if (typeof runtimeDepth === 'number' && Number.isSafeInteger(runtimeDepth)) depth = Math.max(depth, runtimeDepth)
-    return depth > 0
-  } catch {
-    return false
-  }
-}
-
-// 系统提示的 text 拿到的是宿主组装上下文。0.2.3-alpha.1 起正式字段是 `session`
-// （`AssembleContext` 不再声明 `agent`，但运行时仍会附带），所以优先用 session，
-// 老宿主没有 session 时退回 agent。两者都没有时按根，和 isSubagent 的兜底一致。
-function promptAudience(ctx, context) {
-  const session = context && context.session
-  const agent = context && context.agent
-  if (session) return isSubagent(ctx, { id: session.id, session, options: agent && agent.options })
-  return isSubagent(ctx, agent)
-}
-
 function fatalOutline(ctx, payload, zones, log) {
   try {
     const id = payload && payload.agent && payload.agent.id
     const session = id ? ctx.sessions.get(id) : null
     if (!session) return null
-    const events = eventLogOf(session)
+    const events = readSessionEvents(session)
     if (!Array.isArray(events) || events.length === 0) return null
     const live = zones || readZones(ctx, session, payload && payload.agent)
     if (!live) return null
@@ -946,6 +922,9 @@ function remindIfNeeded(ctx, config, state, bySignal, byAgent, payload, log, ste
     forgetPending(bySignal, byAgent, id, payload.signal)
     return
   }
+  // 上一条到线内联地图若被宿主/插件压缩过，先留下校正并复位指示灯：
+  // 后面若仍越线，会照本步的新状态再发一张新地图；否则只校正不重复叫醒。
+  correctStaleLineNotice(ctx, config, state, payload, log, usage)
   // 这一轮本来就是被叫醒的那一轮：不再登记第二条。但到线例外——叫醒轮里跨到线
   // 仍要当步内联提醒（用户 2026-11-14 裁定），所以这个早退移到 onLine 之后。
   const grew = usage.used - st.tokens
@@ -1205,6 +1184,10 @@ function newState() {
     // 子代理轮首内联提醒（防同轮重复）/ 到线内联轮（回执分支用）/ 到线豁免（每 turn 一次）。
     inlineTurn: null,
     lineInlineTurn: null,
+    // 最近一次到线内联提醒写就前的宿主读数与那个提醒节点的 seq：
+    // 后续如果表层被压缩到低于旧读数，用它来补一张“旧地图过期”的校正。
+    lineInlineUsed: null,
+    lineInlineNodeSeq: null,
     overrideTurn: null,
     // 最后一条〔轮次标记〕指向的轮号：收尾时写 N+1，轮首兜底写 N。
     // 有了它才能判断"这一轮开头到底有没有标记"，以及不重复写。
@@ -1294,6 +1277,8 @@ export function hydrateGrowth(ctx, id, st) {
     if (st.autoTurn === null && typeof saved.autoTurn === 'number') st.autoTurn = saved.autoTurn
     if (st.spokeTurn === null && typeof saved.spokeTurn === 'number') st.spokeTurn = saved.spokeTurn
     if (st.lineInlineTurn === null && typeof saved.lineInlineTurn === 'number') st.lineInlineTurn = saved.lineInlineTurn
+    if (st.lineInlineUsed === null && typeof saved.lineInlineUsed === 'number') st.lineInlineUsed = saved.lineInlineUsed
+    if (st.lineInlineNodeSeq === null && typeof saved.lineInlineNodeSeq === 'number') st.lineInlineNodeSeq = saved.lineInlineNodeSeq
     return true
   } catch {
     return false
@@ -1313,6 +1298,8 @@ export function persistGrowth(ctx, id, st, log) {
       autoTurn: typeof st.autoTurn === 'number' ? st.autoTurn : null,
       spokeTurn: typeof st.spokeTurn === 'number' ? st.spokeTurn : null,
       lineInlineTurn: typeof st.lineInlineTurn === 'number' ? st.lineInlineTurn : null,
+      lineInlineUsed: typeof st.lineInlineUsed === 'number' ? st.lineInlineUsed : null,
+      lineInlineNodeSeq: typeof st.lineInlineNodeSeq === 'number' ? st.lineInlineNodeSeq : null,
     })
     // 落盘失败不能全静默：用户重启后发现"累计又清零了"，日志里至少得能查到原因。
     // 成功但退到了临时目录也要记：主目录里那份是旧的，只记在这里才看得出真实位置。
@@ -1397,7 +1384,7 @@ function lastMarkerTurn(ctx, agentId) {
   try {
     const session = ctx.sessions.get(agentId)
     const nodes = session && session.surface && Array.isArray(session.surface.nodes) ? session.surface.nodes : null
-    const log = eventLogOf(session)
+    const log = readSessionEvents(session)
     if (!nodes || !nodes.length || !Array.isArray(log)) return null
     if (typeof session.deriveEventMessage !== 'function') return null
     const from = Math.max(0, nodes.length - 40)
@@ -1534,6 +1521,46 @@ function noteUserSpoke(state, payload) {
   return changed
 }
 
+// 到线内联提醒里的地图在写下后发生了变化（宿主溢出压缩/模型压缩都会替换表层）：
+// 若那张旧提醒还在表层，就追加一条短校正并复位到线灯，让它不再拿旧地图叫醒；旧提醒节点
+// 自己已被压走就不必多写一条。只读当前表层，不影响本轮正常收尾。
+function correctStaleLineNotice(ctx, config, state, payload, log, usageNow = null) {
+  try {
+    const id = payload && payload.agent && payload.agent.id
+    if (!id) return false
+    const st = state.get(id)
+    if (!st || typeof st.lineInlineUsed !== 'number') return false
+    const session = ctx.sessions.get(id)
+    if (!session) return false
+    const nodes = session.surface && Array.isArray(session.surface.nodes) ? session.surface.nodes : null
+    if (typeof st.lineInlineNodeSeq === 'number' && Array.isArray(nodes) && !nodes.includes(st.lineInlineNodeSeq)) {
+      st.lineInlineUsed = null
+      st.lineInlineNodeSeq = null
+      persistGrowth(ctx, id, st, log)
+      log('line-notice-stale-gone', { agent: id })
+      return false
+    }
+    const usage = usageNow || readUsage(ctx, session, config)
+    if (!usage || typeof usage.used !== 'number') return false
+    if (usage.used >= st.lineInlineUsed - Math.max(1, Math.round(st.lineInlineUsed * 0.05))) return false
+    const from = st.lineInlineUsed
+    const text =
+      '〔Ebbing Context 提醒校正 · 插件注入，不是用户说的话〕\n' + OWN_SENTINEL + '\n' +
+      '上一条到线提醒里的占用和地图对应的是压缩前的旧表层，已经过期：宿主或插件刚刚替换过其中内容。' +
+      '那张旧地图里的轮号、块序号和“可写位置”都不要再用；需要压时先重新调用 context_map 看当前地图，再按新地图填表。'
+    if (!appendOwn(ctx, id, text, CORRECTION_KIND, log)) return false
+    st.lineInlineUsed = null
+    st.lineInlineNodeSeq = null
+    st.lineOn = false
+    persistGrowth(ctx, id, st, log)
+    log('line-notice-stale-corrected', { agent: id, from, to: usage.used })
+    return true
+  } catch (error) {
+    if (typeof log === 'function') log('line-notice-stale-check-failed', { error: errText(error) })
+    return false
+  }
+}
+
 // 本轮收尾：按信号把这一步之前攒下的那条记录认回来，发出去。
 function flushNotice(ctx, config, state, bySignal, byAgent, payload, log) {
   const signal = payload && payload.signal
@@ -1541,6 +1568,25 @@ function flushNotice(ctx, config, state, bySignal, byAgent, payload, log) {
   if (!record) return
   bySignal.delete(signal)
   byAgent.delete(record.agentId)
+  // 从登记到收尾之间宿主可能做了溢出压缩，或模型自己成功压过：旧快照的区/占用已经作废。
+  // 只要原表层节点有缺失，或新读数比登记时低，这条 pending 就不能再拿旧地图去叫醒。
+  const freshSession = ctx.sessions.get(record.agentId)
+  const freshUsage = freshSession ? readUsage(ctx, freshSession, config) : null
+  let stale = false
+  if (freshUsage && record.usage && typeof record.usage.used === 'number') {
+    const previous = record.usage.used
+    if (freshUsage.used < previous - Math.max(1, Math.round(previous * 0.05))) stale = true
+  }
+  const beforeNodes = record.stepZones && Array.isArray(record.stepZones.nodes) ? record.stepZones.nodes : null
+  const liveNodes = freshSession && freshSession.surface && Array.isArray(freshSession.surface.nodes) ? freshSession.surface.nodes : null
+  if (!stale && beforeNodes && beforeNodes.length && liveNodes) {
+    const liveSet = new Set(liveNodes)
+    if (beforeNodes.some((seq) => !liveSet.has(seq))) stale = true
+  }
+  if (stale) {
+    log('notice-dropped', { agent: record.agentId, reason: 'stale-snapshot' })
+    return
+  }
   deliverNotice(ctx, config, state, record, log)
 }
 
@@ -1567,7 +1613,11 @@ function commitNotice(ctx, st, record, turn, log, inline) {
   }
   if (record.reasons.includes('line')) {
     st.lineOn = true
-    if (inline) st.lineInlineTurn = turn
+    if (inline) {
+      st.lineInlineTurn = turn
+      st.lineInlineUsed = record.usage && typeof record.usage.used === 'number' ? record.usage.used : null
+      st.lineInlineNodeSeq = typeof record.inlineNoticeSeq === 'number' ? record.inlineNoticeSeq : null
+    }
   }
   if (record.reasons.includes('growth')) {
     // 内联提醒在本轮收尾就该结算（模型只有本轮剩余时间）；轮后 followup 仍等下一轮。
@@ -1583,6 +1633,11 @@ function deliverInlineNotice(ctx, config, state, record, log) {
   record.scene = sceneFor(record, st, true)
   const text = noticeText(ctx, config, record, record.count, log)
   if (!appendOwn(ctx, record.agentId, text, NOTICE_KIND, log)) return false
+  try {
+    const session = ctx.sessions.get(record.agentId)
+    const nodes = session && session.surface && session.surface.nodes
+    if (Array.isArray(nodes) && nodes.length) record.inlineNoticeSeq = nodes[nodes.length - 1]
+  } catch {}
   commitNotice(ctx, st, record, record.turn, log, true)
   return true
 }
@@ -2140,18 +2195,6 @@ function textOutput() {
   }
 }
 
-// alpha.3 的 tools.get 在所选 root 缺失时会抛 ToolRegistryUnavailableError（alpha.1 返回
-// undefined）。这里仍按“工具不存在”处理，保持会话搜索闸门的 fail-soft：默认 bundle/base 恒挂
-// native root，只有自定义去 root 的部署才会走到这条。
-function hasTool(ctx, name, scope) {
-  if (!ctx.tools || typeof ctx.tools.get !== 'function') return false
-  try {
-    return !!(scope === undefined ? ctx.tools.get(name) : ctx.tools.get(name, scope))
-  } catch {
-    return false
-  }
-}
-
 // 没有「按事件号读回」就不让压：否则压掉的原文永久取不回，而模型不知道自己已经瞎了。
 // 只要求 session_event_read；session_event_search 是全文检索加分项，宿主搜索插件
 // 的 openAt:never 下 read 仍可用，不能把“没开全文索引”当成“读不回原文”。
@@ -2195,41 +2238,6 @@ const stepStamps = new Map() // agentId -> `${turn}:${step}`
 // 只能由 pre-step 记。和 stepStamps 用途不同，不能合并：stepStamps 是“这一步的用量缓存”，
 // 压缩出口会删它来作废读数；这个表是闸门的轮次依据。
 const currentSteps = new Map() // agentId -> { turn, step }
-
-function windowOf(ctx, session) {
-  try {
-    const rc = session && session.requestContext ? session.requestContext() : undefined
-    if (rc && typeof rc.contextWindow === 'number' && rc.contextWindow > 0) return rc.contextWindow
-  } catch {}
-  try {
-    const tm = ctx.tokenMeter
-    if (tm && typeof tm.contextPressure === 'function') {
-      const p = tm.contextPressure(session)
-      if (p && typeof p.contextWindow === 'number' && p.contextWindow > 0) return p.contextWindow
-    }
-  } catch {}
-  try {
-    const s = projectionValueOf(ctx, session, 'contextPressure')
-    if (s && typeof s.contextWindow === 'number' && s.contextWindow > 0) return s.contextWindow
-  } catch {}
-  return null
-}
-
-function usedOf(ctx, session) {
-  try {
-    const tm = ctx.tokenMeter
-    if (tm && typeof tm.measure === 'function') {
-      const m = tm.measure(session)
-      if (m && typeof m.totalTokens === 'number' && m.totalTokens >= 0) return m.totalTokens
-    }
-  } catch {}
-  try {
-    const s = projectionValueOf(ctx, session, 'contextPressure')
-    if (s && typeof s.projectedTokens === 'number') return s.projectedTokens
-    if (s && typeof s.pressureTokens === 'number') return s.pressureTokens
-  } catch {}
-  return null
-}
 
 // 供测试使用（真机由 pre-step / 地图 / 状态命令调用）。
 // 缓存分两层（回归修复）：
@@ -2277,30 +2285,19 @@ function beginUsageStep(agentId, turn, step, session) {
 
 function computeUsage(ctx, session, config) {
   try {
-    const window = windowOf(ctx, session)
+    const window = readContextWindow(ctx, session)
     if (window === null) return null
-    const used = usedOf(ctx, session)
+    const used = readUsedTokens(ctx, session)
     if (used === null) return null
     // 宿主的 contextWindow 是"输入 + 输出"的总窗口，而请求里还要给输出预留 maxTokens。
     // 不扣掉这块预留，75% 这条线会正好压在真实上限上（例如 1M 窗口里预留 256K，真实输入上限只有 ~792K，
     // 而 75% × 1M = 786K 已经贴着墙了）。所以分母用"实际输入上限预算"。
-    const reserve = reservedTokens(ctx, session, config)
-    const budget = Math.max(Math.floor(window * 0.1), window - reserve)
+    const reserve = readReservedTokens(session, config)
+    const budget = budgetFromWindow(window, session, config)
     return { ratio: used / budget, used, window, budget, reserve }
   } catch {
     return null
   }
-}
-
-// 输出预留：优先读这条路由真实用的 maxTokens；读不到就用配置里的兜底值。
-function reservedTokens(ctx, session, config) {
-  try {
-    const header = session && session.requestHeader ? session.requestHeader() : undefined
-    const mt = header && header.config && header.config.maxTokens
-    if (typeof mt === 'number' && mt > 0) return mt
-  } catch {}
-  const fallback = config && config.reservedTokens
-  return typeof fallback === 'number' && fallback > 0 ? fallback : 0
 }
 
 // 各区实际占用：用插件自己的估算器（跟地图里显示的一致）。

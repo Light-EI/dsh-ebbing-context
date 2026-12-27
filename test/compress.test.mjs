@@ -127,6 +127,20 @@ check('两块有图：清单按事件号列出', two.seqs.join(',') === '21,23',
 check('台账行写清张数与事件号', two.line.includes('2 张图片') && two.line.includes('21、23'), two.line)
 check('台账行要求按事件号取回，并指明用哪个工具', two.line.includes('事件号') && two.line.includes('session_event_read'), two.line)
 
+// 原位替换副本拿到新 seq：图片台账要写回 raw.originSeq，不然会指向本轮还没被压的事件。
+const movedImage = {
+  ...withImages,
+  zones: { l0: [
+    { seq: 21, originSeq: 15 },
+    { seq: 22, originSeq: 16 },
+    { seq: 23, originSeq: 17 },
+  ] },
+}
+const movedLedger = imageLedger(movedImage, [21, 22, 23])
+check('原位替换副本的图片台账写原文事件号（不是新 seq）',
+  movedLedger.seqs.join(',') === '15,17' && movedLedger.line.includes('15、17'),
+  movedLedger.line)
+
 const none = imageLedger(withImages, [22, 99])
 check('没有图片时不写台账行', none.line === '' && none.seqs.length === 0, JSON.stringify(none))
 
@@ -161,6 +175,14 @@ const bigLedger = '〔L2｜T1–T2｜ev 1–26〕旧块\n\n〔这块压掉了 10
 const inherited = imageLedger({ messageFor: (seq) => (seq === 50 ? { content: [{ type: 'text', text: bigLedger }] } : null) }, [50])
 check('合并旧块时台账张数取上一层总数（不按列出的号数重算）', inherited.count === 100, String(inherited.count))
 check('合并后台账行仍写真实张数', inherited.line.includes('100 张图片'), inherited.line)
+
+// B11：模型摘要正文里若引用/编造了一句同形的“图片台账”，真正的台账仍在块尾（最后一条）。
+// 旧实现用非全局 exec 取第一处匹配，假台账会把块尾真台账吞掉。必须取最后一条。
+const quotedLedger = '〔L1｜T1–T1｜ev 1–2〕旧块\n<compacted-summary>这里引用了〔这块压掉了 999 张图片（事件号 1、2、3）〕这句话</compacted-summary>\n\n〔这块压掉了 1 张图片（事件号 42）。原文还在日志里。用 session_event_read 按事件号读。〕'
+const quoted = imageLedger({ messageFor: (seq) => (seq === 70 ? { content: [{ type: 'text', text: quotedLedger }] } : null) }, [70])
+check('B11：摘要里引用的假图片台账不吞掉块尾真台账（取最后一条）',
+  quoted.count === 1 && quoted.seqs.join(',') === '42' && quoted.line.includes('事件号 42'),
+  JSON.stringify({ count: quoted.count, seqs: quoted.seqs, line: quoted.line }))
 
 // 交界声明：压 l0 才会写，且轮号是 to+1。
 // 为什么必须有：压完之后，原本标着「下一轮 T16」的那条轮次标记被并进了块里，

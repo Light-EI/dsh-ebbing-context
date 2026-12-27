@@ -60,6 +60,34 @@ check('成对时：折成一条用户消息，来源列表覆盖两个节点', (
   assert.equal(queue.size, 0)
 })
 
+check('折叠 replace 紧邻前一条 compaction/prune：按宿主 heuristicTokens 写影子价', () => {
+  const session = fakeSession([10, 11], [callMessage([['compress', 'c1']]), resultMessage('c1')])
+  const ctx = {
+    tokenMeter: {
+      measure(s) {
+        return {
+          nodes: s.surface.nodes.map((seq) => ({
+            seq,
+            tokens: seq === 10 ? 111 : 222,
+            heuristicTokens: seq === 10 ? 100 : 200,
+          })),
+        }
+      },
+    },
+  }
+  const queue = new Map()
+  rememberFold(queue, 'c1', ['l0 成功：甲'])
+  const note = foldCallRecord(session, queue, { foldCallRecord: true }, ctx)
+  assert.equal(typeof note, 'string')
+  assert.deepEqual(session.appends.map((x) => x.type), ['compaction/prune', 'user/message'])
+  assert.deepEqual(session.appends[0].data, {
+    shadowedRange: { start: 10, end: 11 },
+    shadowedSeqs: [10, 11],
+    shadowedTokenCount: 300,
+  })
+  assert.deepEqual(session.appends[1].opts.surfaceOp, { op: 'replace', startSeq: 10, endSeq: 11 })
+})
+
 check('同一轮里前后又调了别的工具（各自独立的消息）：不折（那一对已经进过请求）', () => {
   // 真实形态：一步一次调用——先 compress，再 pwsh、再 edit，每条助手消息只有一个调用。
   // 编辑/命令的调用已经落盘，说明含 compress 回执的那次请求早发出去了：

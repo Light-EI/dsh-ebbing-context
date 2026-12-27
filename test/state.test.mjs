@@ -44,16 +44,22 @@ try {
   // ① 正常写入 / 读回
   check('写下去返回 true', writeGrowth('session-abc', {
     tokens: 123456, growthQuota: 32500, lineOn: true, autoTurn: 7, spokeTurn: 7, lineInlineTurn: 7,
+    lineInlineUsed: 3456, lineInlineNodeSeq: 987,
   }) === true)
   const back = readGrowth('session-abc')
-  check('读回来字段一致', back && back.tokens === 123456 && back.growthQuota === 32500 && back.lineOn === true && back.autoTurn === 7 && back.spokeTurn === 7 && back.lineInlineTurn === 7, JSON.stringify(back))
+  check('读回来字段一致（含 A1 的旧地图检查字段 lineInlineUsed/lineInlineNodeSeq）',
+    back && back.tokens === 123456 && back.growthQuota === 32500 && back.lineOn === true && back.autoTurn === 7
+      && back.spokeTurn === 7 && back.lineInlineTurn === 7 && back.lineInlineUsed === 3456 && back.lineInlineNodeSeq === 987,
+    JSON.stringify(back))
   check('落盘文件在 DSH_HOME/logs/ebbing-context-state 下', existsSync(fileOf('session-abc')))
   check('写完不留下 .tmp', readdirSync(stateDir).every((f) => !f.endsWith('.tmp')))
 
   // ①b 旧版本（0.2.15 及以前）没有场景字段：照样能读，两个轮号按 null 处理
   writeFileSync(fileOf('session-old'), JSON.stringify({ v: 1, tokens: 10, growthQuota: null, lineOn: false }))
   const old = readGrowth('session-old')
-  check('旧记录缺 autoTurn/spokeTurn 也能读，按 null', old && old.tokens === 10 && old.autoTurn === null && old.spokeTurn === null && old.lineInlineTurn === null, JSON.stringify(old))
+  check('旧记录缺 autoTurn/spokeTurn/旧地图字段也能读，按 null',
+    old && old.tokens === 10 && old.autoTurn === null && old.spokeTurn === null && old.lineInlineTurn === null
+      && old.lineInlineUsed === null && old.lineInlineNodeSeq === null, JSON.stringify(old))
 
   // ② 缺失 / 损坏 / 版本不对 / 字段非法 → null（不是抛错）
   check('没有文件时读成 null', readGrowth('session-missing') === null)
@@ -81,6 +87,11 @@ try {
   writeGrowth('session-abc', { tokens: 777, growthQuota: 100, lineOn: false })
   const st = { tokens: null, growthQuota: null, lineOn: false }
   check('hydrate 把基线/门槛/灯拿回来', hydrateGrowth(ctx, 'a1', st) === true && st.tokens === 777 && st.growthQuota === 100 && st.lineOn === false, JSON.stringify(st))
+  writeGrowth('session-abc', { tokens: 777, growthQuota: 100, lineOn: true, lineInlineUsed: 4321, lineInlineNodeSeq: 55 })
+  const stLine = { tokens: null, growthQuota: null, lineOn: false, lineInlineUsed: null, lineInlineNodeSeq: null }
+  check('hydrate 回灌 A1 的旧到线地图用量与节点 seq',
+    hydrateGrowth(ctx, 'a1', stLine) === true && stLine.lineInlineUsed === 4321 && stLine.lineInlineNodeSeq === 55,
+    JSON.stringify(stLine))
   const st2 = { tokens: null, growthQuota: null, lineOn: false }
   check('拿不到会话时不灌状态', hydrateGrowth(ctx, 'missing', st2) === false && st2.tokens === null)
   check('persist 把当前基线写回去', persistGrowth(ctx, 'a1', { tokens: 888, growthQuota: null, lineOn: true }) === true && readGrowth('session-abc').tokens === 888)

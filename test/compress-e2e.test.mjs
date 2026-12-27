@@ -134,7 +134,11 @@ function fakeSession() {
         }
       }
       const seq = nextSeq++
-      const event = { type, data, seq }
+      const event = {
+        type, data, seq,
+        ...(opts && opts.surfaceOp !== undefined ? { surfaceOp: opts.surfaceOp } : {}),
+        ...(opts && Array.isArray(opts.sourceEventSeqs) ? { sourceEventSeqs: opts.sourceEventSeqs } : {}),
+      }
       log[seq] = event
       appends.push({ type, data, opts, seq })
       if (opts && opts.surfaceOp === 'append') {
@@ -189,10 +193,10 @@ function fakeCtx(session) {
     // 宿主 token 计量器替身：逐节点 messageTokens（measureRange 消费 .nodes）
     tokenMeter: {
       measure(s) {
-        const nodes = s.surface.nodes.map((seq) => ({
-          seq,
-          tokens: messageTokens(s.log[seq] ? s.deriveEventMessage(s.log[seq]) : null),
-        }))
+        const nodes = s.surface.nodes.map((seq) => {
+          const tokens = messageTokens(s.log[seq] ? s.deriveEventMessage(s.log[seq]) : null)
+          return { seq, tokens, heuristicTokens: tokens }
+        })
         return { totalTokens: nodes.reduce((t, n) => t + n.tokens, 0), nodes }
       },
     },
@@ -1428,6 +1432,169 @@ async function case31() {
       show(after0.zones.l0.map((n) => n.seq)))
   }
 }
+// 宿主影子价协议：compaction/summary.shadowedTokenCount 是固定估算价 heuristicTokens 的和，
+// 不是路由价 tokens（图片/文件的路由声明价可能不同）。宿主 projections 会直接按这个字段扣账。
+async function case32() {
+  const session = rawTwoTurns(400)
+  const agent = agentFor('e2e-shadow-price')
+  const ctx = fakeCtx(session)
+  const baseMeasure = ctx.tokenMeter.measure.bind(ctx.tokenMeter)
+  ctx.tokenMeter.measure = (s) => {
+    const m = baseMeasure(s)
+    return { ...m, nodes: m.nodes.map((n) => ({ ...n, heuristicTokens: n.tokens + 100 + n.seq })) }
+  }
+  const expected = baseMeasure(session).nodes
+    .filter((n) => n.seq === 3 || n.seq === 4)
+    .reduce((sum, n) => sum + n.tokens + 100 + n.seq, 0)
+  const logger = makeLogger()
+  issueLicense(ctx, session, agent, logger.fn)
+  const result = await runCompress(
+    ctx, agent,
+    { l0: { title: '影子价', summary: W(120, '压'), to: 'T1' } },
+    config, logger.fn,
+  )
+  const summary = session.appends.find((x) => x.type === 'compaction/summary')
+  check('32a · shadowedTokenCount 用 heuristicTokens 的和，不用路由价 tokens',
+    !!(result && result.ok === true && summary && summary.data.shadowedTokenCount === expected),
+    show({ got: summary && summary.data.shadowedTokenCount, expected, tokens: baseMeasure(session).nodes.map((n) => [n.seq, n.tokens]) }))
+  const receipt = result && result.results && result.results[0]
+  check('32b · 回执的 shadowedTokenCount 与写入宿主事件的值一致（不串账）',
+    !!(receipt && receipt.shadowedTokenCount === expected),
+    show(receipt && receipt.shadowedTokenCount))
+}
+await runCase('用例32 宿主影子价用 heuristicTokens', case32)
+
+// l0 块尾取回区间用原文事件号（raw.originSeq），不是原位替换副本的新 seq；
+// 否则模型照块尾 session_event_read 会把本轮还没压掉的事件一起读进来。
+async function case33() {
+  const session = fakeSession()
+  session.seed.turnStart(1)
+  session.seed.node('system/message', sysText('你是助手。'))
+  const userSeq = session.seed.node('user/message', userText(W(350, '旧')))
+  session.seed.node('assistant/message', {
+    message: toolCallMsg([{ type: 'tool-call', name: 'lookup', id: 'c1', arguments: '{}' }]),
+  })
+  const oldResult = session.seed.node('tool/result', {
+    message: { role: 'tool', toolCallId: 'c1', content: [{ type: 'text', text: W(450, '果') }] },
+  })
+  session.seed.turnStart(2)
+  session.seed.node('user/message', userText(W(100, '新')))
+  session.seed.node('assistant/message', { message: asstText(W(100, '答')) })
+  session.append('tool/result', {
+    message: { role: 'tool', toolCallId: 'c1', content: [{ type: 'text', text: W(200, '果') }] },
+  }, {
+    surfaceOp: { op: 'replace', startSeq: oldResult, endSeq: oldResult },
+    sourceEventSeqs: [oldResult],
+  })
+  const replacement = session.appends[session.appends.length - 1].seq
+  const agent = agentFor('e2e-pruned-origin')
+  const ctx = fakeCtx(session)
+  const logger = makeLogger()
+  issueLicense(ctx, session, agent, logger.fn)
+  const result = await runCompress(
+    ctx, agent,
+    { l0: { to: 'T1', title: '剪枝原文号', summary: W(80, '压') } },
+    config, logger.fn,
+  )
+  const replacementAppend = session.appends.filter((x) => x.type === 'user/message').at(-1)
+  const text = textOf(replacementAppend && replacementAppend.data)
+  check('33a · l0 块尾事件号区间用原文 seq（不是原位替换的新 seq）',
+    !!(result && result.ok === true && text.includes(`事件号 ${userSeq}–${oldResult}`)),
+    show({ ok: result && result.ok, expected: `${userSeq}–${oldResult}`, tail: text.slice(-260) }))
+  check('33b · 块尾区间不包含被原位替换副本的新 seq',
+    !text.includes(`事件号 ${userSeq}–${replacement}`),
+    `replacement=${replacement} tail=${text.slice(-160)}`)
+  const meta = parseHeader(text || '').meta
+  check('33c · 块头 ev 也用原文事件号（不是副本 seq / raw.seq）',
+    !!meta && Array.isArray(meta.events) && meta.events[0] === userSeq && meta.events[1] === oldResult,
+    show({ events: meta && meta.events, expected: [userSeq, oldResult], header: text.split('\n')[0] }))
+}
+await runCase('用例33 l0 块尾取回区间用原文事件号', case33)
+
+// 折叠注把 compress 的 call 与 result 两个事件换成一条 user/message（sourceEventSeqs=[call,result]）。
+// 再压 l0 时，块头 ev 与块尾取回范围都必须覆盖两个原文号；B1 之前只取 sourceEventSeqs[0] 漏了 result。
+async function case35() {
+  const session = fakeSession()
+  session.seed.turnStart(1)
+  session.seed.node('system/message', sysText('你是助手。'))
+  const userSeq = session.seed.node('user/message', userText(W(350, '旧')))
+  const callSeq = session.seed.node('assistant/message', {
+    message: toolCallMsg([{ type: 'tool-call', name: 'compress', id: 'c1', arguments: '{}' }]),
+  })
+  const resultSeq = session.seed.node('tool/result', {
+    message: { role: 'tool', toolCallId: 'c1', content: [{ type: 'text', text: W(400, '果') }] },
+  })
+  session.append(
+    'user/message',
+    userText('〔压缩调用记录已折叠〕（插件写的消息，不是你自己的话，也不是用户说的）\n〔Ebbing Context 插件注入〕\n你刚刚做过一次分层压缩，已经成功：\n压缩完成；继续当前任务。'),
+    { surfaceOp: { op: 'replace', startSeq: callSeq, endSeq: resultSeq }, sourceEventSeqs: [callSeq, resultSeq] },
+  )
+  const foldSeq = session.appends[session.appends.length - 1].seq
+  session.seed.turnStart(2)
+  session.seed.node('user/message', userText(W(100, '新')))
+  session.seed.node('assistant/message', { message: asstText(W(100, '答')) })
+  const agent = agentFor('e2e-fold-origin-range')
+  const ctx = fakeCtx(session)
+  const logger = makeLogger()
+  const before = readZones(ctx, session, agent, logger.fn)
+  const foldNode = before.zones.l0.find((n) => n.seq === foldSeq)
+  check('35a · 折叠注的两个原文事件号都进 origin 范围',
+    !!foldNode && foldNode.originSeq === callSeq && foldNode.originEndSeq === resultSeq,
+    show({ foldNode, callSeq, resultSeq }))
+  issueLicense(ctx, session, agent, logger.fn)
+  const result = await runCompress(
+    ctx, agent,
+    { l0: { to: 'T1', title: '折叠原文范围', summary: W(60, '压') } },
+    config, logger.fn,
+  )
+  const replacementAppend = session.appends.filter((x) => x.type === 'user/message').at(-1)
+  const text = textOf(replacementAppend && replacementAppend.data)
+  const meta = parseHeader(text || '').meta
+  check('35b · 块头 ev 覆盖被折叠的 tool/result 原文事件号',
+    !!(result && result.ok === true && meta && meta.events[0] === userSeq && meta.events[1] === resultSeq),
+    show({ ok: result && result.ok, meta: meta && meta.events, expected: [userSeq, resultSeq], header: text.split('\n')[0] }))
+  check('35c · 块尾取回区间同样覆盖 result（不漏号）',
+    !!(text.includes(`事件号 ${userSeq}–${resultSeq}`)),
+    show({ expected: `${userSeq}–${resultSeq}`, tail: text.slice(-260) }))
+}
+await runCase('用例35 折叠注再压 l0 的 ev 覆盖 call+result', case35)
+
+// 标记补出来的轮号只用于地图显示；compaction/start.turn 必须仍等于日志里真正开着的轮。
+async function case34() {
+  const session = fakeSession()
+  session.seed.turnStart(1)
+  session.seed.node('system/message', sysText('你是助手。'))
+  session.seed.node('user/message', userText(W(350, '旧')))
+  session.seed.node('assistant/message', { message: asstText(W(350, '旧答')) })
+  session.seed.turnStart(2)
+  session.seed.node('user/message', userText(W(100, '新')))
+  session.seed.node('assistant/message', { message: asstText(W(100, '答')) })
+  session.seed.node('user/message', {
+    role: 'user',
+    source: { kind: 'ebbing-context-marker' },
+    content: [{ type: 'text', text: '〔轮次标记〕本轮 T4' }],
+  })
+  session.seed.node('user/message', userText(W(100, '后')))
+  const agent = agentFor('e2e-open-turn-owner')
+  const ctx = fakeCtx(session)
+  const logger = makeLogger()
+  issueLicense(ctx, session, agent, logger.fn)
+  const before = readZones(ctx, session, agent, logger.fn)
+  check('34a · 标记补出的 currentTurn=4，但真实开放轮仍是 2',
+    before.currentTurn === 4 && before.openTurn === 2,
+    show({ currentTurn: before.currentTurn, openTurn: before.openTurn }))
+  const result = await runCompress(
+    ctx, agent,
+    { l0: { to: 'T1', title: '真实开放轮', summary: W(80, '压') } },
+    config, logger.fn,
+  )
+  const start = session.appends.find((x) => x.type === 'compaction/start')
+  check('34b · compaction/start.turn 用真实开放轮（不是标记补出的 4）',
+    !!(result && result.ok === true && start && start.data.turn === 2),
+    show({ ok: result && result.ok, start: start && start.data }))
+}
+await runCase('用例34 compaction/start.turn 取真实开放轮', case34)
+
 await runCase('用例30 顶层 to 自动上提', case30)
 await runCase('用例31 L1 区间中的空节点', case31)
 await runCase('用例29 compress 工具 wrapper 的运行时 keepTurns', case29)

@@ -10,6 +10,9 @@ import { apply, inject, describeResults, foldPending, receiptLines, resetGrowthB
 import { readGrowth } from '../lib/state.js'
 import { DEFAULTS } from '../lib/config.js'
 import { FOLD_NOTE_HEAD, FOLD_NOTE_MARK } from '../lib/callfold.js'
+import { attachLegacyRequestFailure } from '../lib/host/request-error.js'
+import { attachFinishRequestFailure } from '../lib/host/request-finish.js'
+import { promptAudience } from '../lib/host/routing.js'
 
 let passed = 0
 const check = async (name, fn) => {
@@ -133,7 +136,7 @@ function fakeCtx(session, options = {}) {
           await warmCreated(payload && payload.agent)
           return handler(payload)
         })
-      } else if (warmOnStep && event === 'agent/request-error') {
+      } else if (warmOnStep && (event === 'agent/request-finish' || event === 'agent/request-error')) {
         handlers.set(event, async (payload, next) => {
           await warmCreated(payload && payload.agent)
           return handler(payload, next)
@@ -355,6 +358,88 @@ function wakeAgent() {
     },
   }
   return agent
+}
+
+// 会真的跟着 append/replace 更新表层的假会话：溢出压缩/内联旧地图校正的回归需要
+// “旧节点真的从表层消失、提醒节点真的还在”这一层，旧的固定数组 fakeSession 做不到。
+function evolvingSession(blockCount = 3, chars = 150) {
+  let nextSeq = 1
+  const log = []
+  const nodes = []
+  const derive = (event) => {
+    if (!event) return null
+    if (event.type === 'user/message' || event.type === 'system/message' || event.type === 'developer/message') return event.data || null
+    if (event.type === 'assistant/message') return (event.data && event.data.message) || null
+    if (event.type === 'tool/result') return (event.data && event.data.message) || null
+    return null
+  }
+  const session = {
+    appends: [],
+    log,
+    used: 0,
+    seq: 0,
+    get surface() { return { nodes: nodes.slice() } },
+    deriveMessages() {
+      return nodes.map((seq) => derive(log[seq])).filter(Boolean)
+    },
+    deriveEventMessage(event) { return derive(event) },
+    append(type, data, opts) {
+      const seq = nextSeq++
+      const event = { type, data, seq }
+      log[seq] = event
+      session.appends.push({ type, data, opts, seq })
+      if (opts && opts.surfaceOp === 'append') nodes.push(seq)
+      else if (opts && opts.surfaceOp && opts.surfaceOp.op === 'replace') {
+        const at = nodes.indexOf(opts.surfaceOp.startSeq)
+        const to = nodes.indexOf(opts.surfaceOp.endSeq)
+        if (at < 0 || to < at) throw new Error('evolvingSession: replace range not on surface')
+        nodes.splice(at, to - at + 1, seq)
+      }
+      session.seq = seq
+      return event
+    },
+    requestContext: () => ({ contextWindow: 4000 }),
+    requestHeader: () => ({ config: { maxTokens: 0 } }),
+  }
+  for (let i = 0; i < blockCount; i += 1) {
+    const head = `〔L1｜T${i * 2 + 1}–T${i * 2 + 2}｜ev ${10 + i}–${20 + i}〕第 ${i + 1} 块`
+    const msg = {
+      role: 'user',
+      source: { kind: 'compact-checkpoint' },
+      content: [{ type: 'text', text: head + '\n' + '摘'.repeat(chars) }],
+    }
+    session.append('user/message', msg, { surfaceOp: 'append' })
+  }
+  return session
+}
+
+// 模拟宿主 overflow 恢复的压缩事务：把表层区间换成一条宿主 compact-checkpoint。
+function hostReplace(session, startSeq, endSeq, turn) {
+  const live = session.surface.nodes
+  const at = live.indexOf(startSeq)
+  const to = live.indexOf(endSeq)
+  if (at < 0 || to < at) throw new Error('hostReplace: range not on surface')
+  const shadowed = live.slice(at, to + 1)
+  const compactionId = 'host-cmp-' + session.seq
+  const start = session.append('compaction/start', { compactionId, turn })
+  const summary = session.append('compaction/summary', {
+    compactionId,
+    summary: [{ type: 'text', text: '宿主溢出恢复摘要 '.repeat(200) }],
+    shadowedRange: { start: startSeq, end: endSeq },
+    shadowedSeqs: shadowed,
+    shadowedTokenCount: shadowed.length * 100,
+    provider: 'p',
+    model: 'm',
+  })
+  session.append('user/message', {
+    role: 'user',
+    source: { kind: 'compact-checkpoint', compactionId },
+    content: [{ type: 'text', text: '宿主溢出恢复留下的检查点' }],
+  }, {
+    surfaceOp: { op: 'replace', startSeq, endSeq },
+    sourceEventSeqs: [start.seq, summary.seq, ...shadowed],
+  })
+  session.append('compaction/end', { compactionId, turn })
 }
 
 // 没有 followup 的形状（拿不到活 agent 时）：提醒退化成尾部追加。
@@ -919,7 +1004,7 @@ await check('叫醒轮里宿主注入/子代理返回/工具返回不算用户�
   session.seq += 1
   await ctx.handlers.get('agent/pre-step')(claimWake(6, agent), () => {})
   agent.inbox.nextTurn.length = 0
-  // 反向白名单：只有 user / user-question-reply / schedule 算用户开口；
+  // 反向白名单：user / user-question-reply / schedule / im 算用户开口（im 见下一个用例）；
   // latest-reminder 是 0.3.0 chat preset 的 user-role 来源，但不是人的指令，不能降 plain；
   // 宿主注入、子代理返回、工具/助手来源、以及未来未知 kind 也都不降 plain。
   session.seq += 1
@@ -930,6 +1015,8 @@ await check('叫醒轮里宿主注入/子代理返回/工具返回不算用户�
       { source: { kind: 'compact-checkpoint' }, content: [{ type: 'text', text: '宿主压缩检查点' }] },
       { source: { kind: 'skill-catalog' }, content: [{ type: 'text', text: '技能目录更新' }] },
       { source: { kind: 'subagent-settled' }, content: [{ type: 'text', text: '子代理完成' }] },
+      { source: { kind: 'agent-message', form: 'relay', senderSessionId: 'child-1' }, content: [{ type: 'text', text: '子代理发来的任务消息' }] },
+      { source: { kind: 'subagent-settled', form: 'notice', summary: '后台子代理完成', stopReason: 'completed', senderSessionId: 'child-2' }, content: [{ type: 'text', text: '子代理完成（alpha.1 形状）' }] },
       { source: { kind: 'time-context' }, content: [{ type: 'text', text: '时间采样' }] },
       { source: { kind: 'latest-reminder' }, content: [{ type: 'text', text: '<system-reminder>2026-12-13,周六,Web,zh</system-reminder>' }] },
       { source: { kind: 'tool' }, content: [{ type: 'text', text: '工具结果' }] },
@@ -945,6 +1032,32 @@ await check('叫醒轮里宿主注入/子代理返回/工具返回不算用户�
     messages: [{ source: { kind: 'user-question-reply' }, content: [{ type: 'text', text: '先回答我' }] }],
   }), () => {})
   assert.match(ctx.commands[0].handler({ agent }).text, /压完继续当前任务/, '真用户消息降 plain')
+})
+
+await check('叫醒轮里官方 IM 真人来源 im 也算用户插话（source.kind=im）', async () => {
+  const session = blockSession(5, 150)
+  session.requestContext = () => ({ contextWindow: 4000 })
+  session.used = 200
+  const ctx = usageCtx(session)
+  apply(ctx, { ...DEFAULTS, reservedTokens: 0, triggerPct: 0.75, keepTurns: 1, notice: { ...DEFAULTS.notice, growthTokens: 50 } })
+  const agent = wakeAgent()
+  const t1 = STEP(5, 1, { agent })
+  await ctx.handlers.get('agent/pre-step')(t1, () => {})
+  session.used = 300
+  session.seq += 1
+  await ctx.handlers.get('agent/pre-step')(STEP(5, 2, { agent }), () => {})
+  await ctx.handlers.get('agent/turn-stopping')({ turn: 5, signal: t1.signal }, () => {})
+  session.seq += 1
+  await ctx.handlers.get('agent/pre-step')(claimWake(6, agent), () => {})
+  agent.inbox.nextTurn.length = 0
+  session.seq += 1
+  await ctx.handlers.get('agent/pre-step')(STEP(6, 2, {
+    agent,
+    messages: [{ source: { kind: 'im', form: 'relay' }, content: [{ type: 'text', text: '从 IM 发来的真人消息' }] }],
+  }), () => {})
+  const text = ctx.commands[0].handler({ agent }).text
+  assert.match(text, /压完继续当前任务/, '官方 IM 来源的真人消息应降 plain')
+  assert.doesNotMatch(text, /轮末叫醒的压缩专用轮/, '不能让模型继续按压缩专用轮收手')
 })
 
 await check('叫醒提醒被取消/排队未认领：普通轮不按叫醒轮，认领后才按 wake', async () => {
@@ -1243,6 +1356,126 @@ await check('上一轮以异常收场（turn-stopping 没来）：内联提醒�
   assert.equal(onlyKind(session, NOTICE_KIND).length, 1, '同一越线不重复')
 })
 
+// A1：到线内联提醒写下的旧地图，在宿主 overflow 压缩替换表层后必须被校正，
+// 不能让下一轮继续照旧轮号/旧块号压缩。
+await check('A1：到线内联提醒后宿主压缩，下一 pre-step 在旧提醒仍留表层时补过期校正（只补一次）', async () => {
+  const session = evolvingSession(3, 150)
+  const initialNodes = session.surface.nodes
+  session.used = 3900
+  const ctx = usageCtx(session)
+  apply(ctx, LINE_CONFIG)
+  const agent = wakeAgent()
+  await ctx.handlers.get('agent/pre-step')(STEP(3, 1, { agent }), () => {})
+  const notices = onlyKind(session, NOTICE_KIND)
+  assert.equal(notices.length, 1, '先有到线内联提醒')
+  const noticeSeq = notices[0].seq
+  assert.ok(session.surface.nodes.includes(noticeSeq), '提醒节点已在表层')
+  // 用量小降（3900→3800，约 2.6%，<5%）不触发过期校正：避免 tokenMeter 抖动静默加一条噪声。
+  session.used = 3800
+  await ctx.handlers.get('agent/pre-step')(STEP(3, 2, { agent }), () => {})
+  assert.equal(onlyKind(session, 'ebbing-context-notice').length, 0, '不到 5% 的用量小降不触发过期校正')
+  hostReplace(session, initialNodes[0], initialNodes[initialNodes.length - 1], 3)
+  assert.ok(session.surface.nodes.includes(noticeSeq), '宿主压缩没有吞掉当前这一步的提醒节点')
+  session.used = 3600
+  await ctx.handlers.get('agent/pre-step')(STEP(3, 3, { agent }), () => {})
+  const corrections = onlyKind(session, 'ebbing-context-notice')
+  assert.equal(corrections.length, 1, '旧提醒的表层变化要补一条过期校正')
+  assert.match(String(corrections[0].data.content[0].text), /已经过期/, '校正要说清旧地图已过期')
+  assert.match(String(corrections[0].data.content[0].text), /context_map/, '校正要指向重新取当前地图')
+  assert.equal(onlyKind(session, NOTICE_KIND).length, 2, '仍越线且 lineOn 已复位：同一 pre-step 补发一张新地图')
+  await ctx.handlers.get('agent/pre-step')(STEP(3, 4, { agent }), () => {})
+  assert.equal(onlyKind(session, 'ebbing-context-notice').length, 1, '同一张旧提醒只校正一次')
+  assert.equal(onlyKind(session, NOTICE_KIND).length, 2, '新地图发出后 lineOn 置位，不在线上重复催')
+})
+
+await check('A1：旧到线提醒节点已被一并压走时只清追踪，不再凭空补一条过期校正', async () => {
+  const session = evolvingSession(3, 150)
+  const initialNodes = session.surface.nodes
+  session.used = 3600
+  const ctx = usageCtx(session)
+  apply(ctx, LINE_CONFIG)
+  const agent = wakeAgent()
+  await ctx.handlers.get('agent/pre-step')(STEP(3, 1, { agent }), () => {})
+  const noticeSeq = onlyKind(session, NOTICE_KIND)[0].seq
+  hostReplace(session, initialNodes[0], noticeSeq, 3)
+  assert.ok(!session.surface.nodes.includes(noticeSeq), '压缩范围包含提醒节点')
+  session.used = 800
+  await ctx.handlers.get('agent/pre-step')(STEP(3, 2, { agent }), () => {})
+  assert.equal(onlyKind(session, 'ebbing-context-notice').length, 0, '旧提醒已不在表层，无需校正')
+})
+
+// A1：增长 pending 在 pre-step 登记；若同一步随后被宿主 overflow 压缩，turn-stopping
+// 不能拿压缩前的 usage/zone 快照再叫醒。控制组（不压缩）仍应正常 followup，证明夹具里确实有 pending。
+await check('A1：增长 pending 遇到宿主溢出压缩后 turn-stopping 不复用旧快照叫醒（控制组正常叫醒）', async () => {
+  const cfg = { ...DEFAULTS, reservedTokens: 0, triggerPct: 0.99, notice: { ...DEFAULTS.notice, growthTokens: 100 }, budget: { ...DEFAULTS.budget, l1: 0.5 } }
+  const setup = async () => {
+    const session = evolvingSession(3, 150)
+    const initialNodes = session.surface.nodes
+    session.used = 3000
+    const ctx = usageCtx(session)
+    apply(ctx, cfg)
+    const agent = wakeAgent()
+    const signal = new AbortController().signal
+    await ctx.handlers.get('agent/pre-step')({ ...STEP(3, 1, { agent }), signal }, () => {})
+    // 真实宿主在两次 pre-step 之间会写 step/start 等事件，session.seq 前移让用量缓存失效。
+    session.append('step/start', { turn: 3, step: 1 })
+    session.used = 3600
+    await ctx.handlers.get('agent/pre-step')({ ...STEP(3, 2, { agent }), signal }, () => {})
+    return { session, initialNodes, ctx, agent, signal }
+  }
+  const control = await setup()
+  await control.ctx.handlers.get('agent/turn-stopping')({ agent: control.agent, turn: 3, signal: control.signal }, () => {})
+  assert.equal(control.agent.followups.length, 1, '控制组：未压缩时增长 pending 应叫醒一次')
+
+  const overflow = await setup()
+  hostReplace(overflow.session, overflow.initialNodes[0], overflow.initialNodes[overflow.initialNodes.length - 1], 3)
+  overflow.session.used = 1200
+  await overflow.ctx.handlers.get('agent/turn-stopping')({ agent: overflow.agent, turn: 3, signal: overflow.signal }, () => {})
+  assert.equal(overflow.agent.followups.length, 0, '宿主压缩已让旧快照作废：turn-stopping 不得再拿旧读数叫醒')
+})
+
+// A1 回归：pre-step 先读 stepZones，随后 foldPending 才把我们自己的 call+result 折叠掉。
+// 若折叠后不刷新快照，同一 pre-step 新登记的 pending 会在 turn-stopping 被节点检查误判成
+// “宿主压缩过”而丢掉。这个用例走真实 context_map/compress 工具与真实 foldPending 折叠入口。
+await check('A1 回归：真实压缩后同一步折叠 + 增长 pending，stepZones 刷新后正常叫醒', async () => {
+  const session = evolvingSession(5, 150)
+  session.used = 200
+  const ctx = usageCtx(session)
+  const registered = []
+  ctx.tools = { ...ctx.tools, register: (tool) => { registered.push(tool); return () => {} } }
+  const cfg = {
+    ...DEFAULTS,
+    reservedTokens: 0,
+    triggerPct: 0.99,
+    notice: { ...DEFAULTS.notice, growthTokens: 100 },
+    budget: { ...DEFAULTS.budget, l1: 0.5 },
+  }
+  apply(ctx, cfg)
+  const agent = wakeAgent()
+  const signal = new AbortController().signal
+  await ctx.handlers.get('agent/pre-step')({ ...STEP(3, 1, { agent }), signal }, () => {})
+  const mapTool = registered.find((t) => t.name === 'context_map')
+  const compressTool = registered.find((t) => t.name === 'compress')
+  await mapTool.execute({}, { agent, callId: 'fold-map' })
+  const callSeq = session.append('assistant/message', {
+    message: { role: 'assistant', content: [{ type: 'tool-call', name: 'compress', id: 'fold-c1', arguments: '{}' }] },
+  }, { surfaceOp: 'append' }).seq
+  const res = await compressTool.execute(
+    { l1: { title: '折叠并发提醒', summary: '并块', to: '2' } },
+    { agent, callId: 'fold-c1' },
+  )
+  assert.doesNotMatch(String(res && res.text), /没能压缩/, String(res && res.text).slice(0, 200))
+  const resultSeq = session.append('tool/result', {
+    message: { role: 'tool', toolCallId: 'fold-c1', isError: false, content: [{ type: 'text', text: '压缩完成' }] },
+  }, { surfaceOp: 'append' }).seq
+  session.used = 400
+  await ctx.handlers.get('agent/pre-step')({ ...STEP(3, 2, { agent }), signal }, () => {})
+  assert.ok(!session.surface.nodes.includes(callSeq) && !session.surface.nodes.includes(resultSeq),
+    'pre-step 里的真实 foldPending 应已把 call+result 折成短注')
+  await ctx.handlers.get('agent/turn-stopping')({ agent, turn: 3, signal }, () => {})
+  assert.equal(agent.followups.length, 1, '折叠后新登记的 pending 不应被误判为旧快照丢弃')
+})
+
 await check('foldPending 真跑一次：折叠成功、写了日志、不抛（ee1fb7e 的回归）', async () => {
   const session = fakeSession([10, 11], [callMessage([['compress', 'c1']]), resultMessage('c1')])
   const ctx = { sessions: { get: () => session } }
@@ -1255,6 +1488,31 @@ await check('foldPending 真跑一次：折叠成功、写了日志、不抛（e
   assert.equal(String(session.appends[0].data.content[0].text).startsWith(FOLD_NOTE_HEAD), true)
   assert.deepEqual(logs.map((l) => l.event), ['fold-call-record'])
   assert.equal(queues.get('a1').size, 0)
+})
+
+// B12.1：真实 foldPending 入口必须把 ctx 传进 foldCallRecordEx，才有相邻的 compaction/prune 影子价。
+// 旧测试直接调 foldCallRecordEx 传 ctx，删掉入口第 4 实参会假绿。
+await check('foldPending 真实入口带 tokenMeter：先写相邻 compaction/prune 再 replace', async () => {
+  const session = foldSession([10, 11], {
+    10: { type: 'assistant/message', data: { message: callMessage([['compress', 'c1']]) } },
+    11: { type: 'tool/result', data: { message: resultMessage('c1') } },
+  })
+  const ctx = {
+    sessions: { get: () => session },
+    tokenMeter: {
+      measure: (s) => ({
+        nodes: s.surface.nodes.map((seq) => ({ seq, tokens: seq === 10 ? 111 : 222, heuristicTokens: seq === 10 ? 100 : 200 })),
+      }),
+    },
+  }
+  const queues = new Map([['a1', new Map([['c1', { lines: ['l0 成功：标题（12 条 -> 省 800 token）'], tries: 0 }]])]])
+  foldPending(ctx, { ...DEFAULTS, foldCallRecord: true }, queues, { agent: { id: 'a1' } }, () => {})
+  assert.deepEqual(session.appends.map((x) => x.type), ['compaction/prune', 'user/message'])
+  assert.deepEqual(session.appends[0].data, {
+    shadowedRange: { start: 10, end: 11 },
+    shadowedSeqs: [10, 11],
+    shadowedTokenCount: 300,
+  })
 })
 
 await check('foldPending 出错也不抛：记一条失败日志、留住这一次待折、并把失败摆进状态', async () => {
@@ -2315,7 +2573,7 @@ await check('每步只扫一遍表层（三个用途共用同一份，不再各�
   assert.ok(bothSteps - firstStep <= 1, '第二步也最多一次，实际多了 ' + (bothSteps - firstStep) + ' 次')
 })
 
-// 超窗口（设计约束）：宿主自带压缩默认开着，它会在同一条 request-error 上
+// 超窗口（设计约束）：宿主自带压缩默认开着，它会在同一次失败上
 // 自己救一次并 retry。第一次就宣布"没救"是假话，所以第一次只给中性提示、不动自动续作；
 // 连着第二次还超，才认死并缴械。
 await check('超窗口：第一次只给中性提示、不动自动续作；连着第二次才缴械', async () => {
@@ -2325,9 +2583,9 @@ await check('超窗口：第一次只给中性提示、不动自动续作；连�
   const inner = ctx.get
   ctx.get = (name) => (name === 'goals' ? { disarm: () => { disarmed += 1 } } : inner(name))
   apply(ctx, { ...DEFAULTS, reservedTokens: 0 })
-  const handler = ctx.handlers.get('agent/request-error')
+  const handler = ctx.handlers.get('agent/request-finish')
   const agent = { id: 'a1' }
-  const payload = { agent, turn: 5, failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } }
+  const payload = { agent, turn: 5, reason: { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } } }
   await handler(payload, () => {})
   assert.equal(disarmed, 0, '第一次不许缴自动续作')
   const first = onlyKind(session, NOTICE_KIND)
@@ -2342,7 +2600,7 @@ await check('超窗口：第一次只给中性提示、不动自动续作；连�
   assert.equal(onlyKind(session, NOTICE_KIND).length, 1, '同一轮重试不许刷屏，也不许升级')
   assert.equal(disarmed, 0, '同一轮重试好几次仍然不缴')
   // 下一轮还超：这才算"连着第二次"
-  await handler({ agent, turn: 6, failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } }, () => {})
+  await handler({ agent, turn: 6, reason: { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } } }, () => {})
   assert.equal(disarmed, 1, '连着第二次才缴自动续作')
   const all = onlyKind(session, NOTICE_KIND)
   assert.equal(all.length, 2, '第二次要给"真的压不动"的提示')
@@ -2355,14 +2613,245 @@ await check('0.2.2-rc.4：CONTENT_REFUSED 原样 next，不触发超窗提示', 
   const session = usageSession(100)
   const ctx = usageCtx(session)
   apply(ctx, { ...DEFAULTS, reservedTokens: 0 })
-  const handler = ctx.handlers.get('agent/request-error')
+  const handler = ctx.handlers.get('agent/request-finish')
   let nextCalls = 0
   await handler(
-    { agent: { id: 'a1' }, turn: 5, failure: { code: 'CONTENT_REFUSED', message: 'DeepSeek refused' } },
+    { agent: { id: 'a1' }, turn: 5, reason: { kind: 'error', failure: { code: 'CONTENT_REFUSED', message: 'DeepSeek refused' } } },
     () => { nextCalls += 1 },
   )
   assert.equal(nextCalls, 1, '非超窗错误要让宿主继续处理')
   assert.equal(onlyKind(session, NOTICE_KIND).length, 0, '不许把 CONTENT_REFUSED 当超窗提示')
+})
+
+// 0.4.0-alpha.1 把 request-error 换成 request-finish：成功、max-tokens、取消都不是超窗失败。
+await check('0.4.0-alpha.1：request-finish 的成功/max-tokens/取消不触发超窗提示', async () => {
+  const session = usageSession(100)
+  const ctx = usageCtx(session)
+  apply(ctx, { ...DEFAULTS, reservedTokens: 0 })
+  const handler = ctx.handlers.get('agent/request-finish')
+  let nextCalls = 0
+  const next = () => { nextCalls += 1 }
+  const agent = { id: 'a1' }
+  for (const reason of [
+    { kind: 'stop' },
+    { kind: 'tool-calls' },
+    { kind: 'max-tokens', maxTokens: 1024 },
+  ]) {
+    await handler({ agent, turn: 5, reason }, next)
+  }
+  const aborted = new AbortController()
+  aborted.abort()
+  await handler({ agent, turn: 5, signal: aborted.signal, reason: { kind: 'aborted', failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } } }, next)
+  assert.equal(nextCalls, 4, '非超窗/已取消的 request-finish 必须原样 next')
+  assert.equal(onlyKind(session, NOTICE_KIND).length, 0, '成功、max-tokens 和取消都不许写超窗提示')
+})
+
+// request-finish 的 aborted 失败也可能带 CONTEXT_WINDOW_EXCEEDED；只要 signal 没取消，仍按超窗计数。
+await check('0.4.0-alpha.1：request-finish 的 aborted 失败仍按 CONTEXT_WINDOW_EXCEEDED 计数', async () => {
+  const session = usageSession(100)
+  const ctx = usageCtx(session)
+  apply(ctx, { ...DEFAULTS, reservedTokens: 0 })
+  const handler = ctx.handlers.get('agent/request-finish')
+  let nextCalls = 0
+  await handler(
+    { agent: { id: 'a1' }, turn: 5, signal: new AbortController().signal, reason: { kind: 'aborted', failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } } },
+    () => { nextCalls += 1 },
+  )
+  assert.equal(nextCalls, 1, '仍要调用 next')
+  assert.equal(onlyKind(session, NOTICE_KIND).length, 1, '未取消的 aborted 超窗仍要给第一次提示')
+})
+
+// B2：冷 mode 探测是 await 的，等它回来时 signal 可能已经 abort（用户取消）。
+// 旧实现把归一化载荷里的 signal 丢了，也没有在 await 后再次确认，取消后的轮仍落一条持久的超窗提示。
+await check('取消竞态：冷 mode 探测 await 期间 abort，不再写超窗提示（仍 next 一次）', async () => {
+  const session = usageSession(100)
+  const ctx = usageCtx(session, { warm: false })
+  const prompt = ctx.get('systemPrompt')
+  let release
+  prompt.assemble = () => new Promise((resolve) => { release = resolve })
+  apply(ctx, { ...DEFAULTS, reservedTokens: 0 })
+  const handler = ctx.handlers.get('agent/request-finish')
+  const ac = new AbortController()
+  let nextCalls = 0
+  const pending = handler(
+    { agent: { id: 'a1' }, turn: 5, signal: ac.signal, reason: { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } } },
+    () => { nextCalls += 1 },
+  )
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(typeof release, 'function', '冷 mode 探测必须已经 await 在 assemble 上')
+  ac.abort()
+  release({ tools: [{ name: 'compress' }, { name: 'context_map' }, { name: 'session_event_read' }], sections: [{ name: 'ebbing-context' }] })
+  await pending
+  assert.equal(nextCalls, 1, 'cancel 后仍必须只 next 一次')
+  assert.equal(onlyKind(session, NOTICE_KIND).length, 0, 'abort 后不得写超窗提示')
+})
+
+await check('取消竞态（旧宿主 request-error）：signal 同样透传，await 后 abort 不写超窗提示', async () => {
+  const session = usageSession(100)
+  const ctx = usageCtx(session, { warm: false })
+  const prompt = ctx.get('systemPrompt')
+  let release
+  prompt.assemble = () => new Promise((resolve) => { release = resolve })
+  apply(ctx, { ...DEFAULTS, reservedTokens: 0 })
+  const handler = ctx.handlers.get('agent/request-error')
+  const ac = new AbortController()
+  let nextCalls = 0
+  const pending = handler(
+    { agent: { id: 'a1' }, turn: 5, signal: ac.signal, failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } },
+    () => { nextCalls += 1 },
+  )
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(typeof release, 'function', '冷 mode 探测必须已经 await 在 assemble 上')
+  ac.abort()
+  release({ tools: [{ name: 'compress' }, { name: 'context_map' }, { name: 'session_event_read' }], sections: [{ name: 'ebbing-context' }] })
+  await pending
+  assert.equal(nextCalls, 1, '旧事件 cancel 后仍必须只 next 一次')
+  assert.equal(onlyKind(session, NOTICE_KIND).length, 0, '旧事件 abort 后同样不得写超窗提示')
+})
+
+// 旧宿主仍派 request-error；新事件加入后不能把旧事件兼容删掉。
+await check('旧宿主 agent/request-error 仍兼容：超窗提示与 next 都保留', async () => {
+  const session = usageSession(100)
+  const ctx = usageCtx(session)
+  apply(ctx, { ...DEFAULTS, reservedTokens: 0 })
+  const handler = ctx.handlers.get('agent/request-error')
+  let nextCalls = 0
+  await handler({ agent: { id: 'a1' }, turn: 5, failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } }, () => { nextCalls += 1 })
+  assert.equal(nextCalls, 1, '旧事件仍要 next')
+  assert.equal(onlyKind(session, NOTICE_KIND).length, 1, '旧事件仍要给超窗提示')
+})
+
+await check('请求失败适配器按运行版本分派：0.4 只接 request-finish，其余版本保守桥接两代', async () => {
+  const make = (profileContext, session = usageSession(100)) => {
+    const ctx = usageCtx(session)
+    const inner = ctx.get
+    ctx.get = (name) => (name === 'profileContext' ? profileContext : inner(name))
+    apply(ctx, { ...DEFAULTS, reservedTokens: 0 })
+    return ctx
+  }
+  const modernSession = usageSession(100)
+  const modern = make({ runtimeVersion: '0.4.0-alpha.1' }, modernSession)
+  assert.equal(typeof modern.handlers.get('agent/request-finish'), 'function')
+  assert.equal(modern.handlers.get('agent/request-error'), undefined, '已知 0.4 宿主不能挂旧事件')
+  let nextCalls = 0
+  await modern.handlers.get('agent/request-finish')(
+    { agent: { id: 'a1' }, turn: 5, reason: { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } } },
+    () => { nextCalls += 1 },
+  )
+  assert.equal(nextCalls, 1, '0.4 新事件必须继续 next')
+  assert.equal(onlyKind(modernSession, NOTICE_KIND).length, 1, '0.4 分派后的处理器必须真的写超窗提示')
+  await modern.handlers.get('agent/request-finish')(
+    { agent: { id: 'a1' }, turn: 6, reason: { kind: 'stop' } },
+    () => { nextCalls += 1 },
+  )
+  assert.equal(nextCalls, 2, '成功收尾也必须继续 next')
+  assert.equal(onlyKind(modernSession, NOTICE_KIND).length, 1, '成功收尾不写提示')
+  for (const version of ['0.4.0-alpha.2', '0.4.0-alpha.3', '0.4.0-rc.1']) {
+    const versioned = make({ runtimeVersion: version })
+    assert.equal(typeof versioned.handlers.get('agent/request-finish'), 'function', `${version} 应走 request-finish`)
+    assert.equal(versioned.handlers.get('agent/request-error'), undefined, `${version} 仍属已核对的 0.4.x 新事件代际`)
+  }
+  const old = make({ runtimeVersion: '0.3.0-rc.5' })
+  assert.equal(typeof old.handlers.get('agent/request-error'), 'function')
+  assert.equal(typeof old.handlers.get('agent/request-finish'), 'function', '0.3.x 即使带 runtimeVersion 也必须桥接，不能把两代协议按次版本号猜死')
+  const oldWithoutVersion = make({})
+  assert.equal(typeof oldWithoutVersion.handlers.get('agent/request-error'), 'function')
+  assert.equal(typeof oldWithoutVersion.handlers.get('agent/request-finish'), 'function', '真实旧宿主有 profileContext 无 runtimeVersion → 保守桥接')
+  const prefixed = make({ runtimeVersion: 'v0.4.0-alpha.1' })
+  assert.equal(typeof prefixed.handlers.get('agent/request-finish'), 'function', '带 v 前缀的合法 semver 仍识别为 0.4')
+  assert.equal(prefixed.handlers.get('agent/request-error'), undefined)
+  const unknown = make(undefined)
+  assert.equal(typeof unknown.handlers.get('agent/request-error'), 'function')
+  assert.equal(typeof unknown.handlers.get('agent/request-finish'), 'function', '拿不到版本时保守桥接两代')
+  for (const bad of ['garbage', '', '0.04.0', '0.4.00', '0.4.0-01']) {
+    const invalid = make({ runtimeVersion: bad })
+    assert.equal(typeof invalid.handlers.get('agent/request-error'), 'function', `非法版本 ${JSON.stringify(bad)} 仍桥接旧事件`)
+    assert.equal(typeof invalid.handlers.get('agent/request-finish'), 'function', `非法版本 ${JSON.stringify(bad)} 仍桥接新事件`)
+  }
+  for (const future of ['0.5.0', '1.0.0']) {
+    const unknownFuture = make({ runtimeVersion: future })
+    assert.equal(typeof unknownFuture.handlers.get('agent/request-error'), 'function', `尚未核对的新版本 ${future} 保守桥接旧事件`)
+    assert.equal(typeof unknownFuture.handlers.get('agent/request-finish'), 'function', `尚未核对的新版本 ${future} 保守桥接新事件`)
+  }
+  const sameLine = make({ runtimeVersion: '0.4.1' })
+  assert.equal(typeof sameLine.handlers.get('agent/request-finish'), 'function', '0.4.x 同代宿主走新事件')
+  assert.equal(sameLine.handlers.get('agent/request-error'), undefined)
+})
+
+await check('旧事件非超窗/取消/缺字段仍补探且不误报；旧日志键保持 request-error*', async () => {
+  const session = usageSession(100)
+  const ctx = usageCtx(session, { warm: false })
+  const inner = ctx.get
+  const prompt = inner('systemPrompt')
+  const originalAssemble = prompt.assemble
+  let probes = 0
+  prompt.assemble = async function (...args) {
+    probes += 1
+    return originalAssemble.apply(this, args)
+  }
+  ctx.get = (name) => (name === 'profileContext' ? { runtimeVersion: '0.3.0-rc.5' } : inner(name))
+  // 隔离 apply() 内的 live-agent 补探：否则探测发生在进入 handler 之前，
+  // “handler 收到旧事件后补探”的断言会被启动补探提前满足（恒真）。
+  ctx.agents.list = () => []
+  apply(ctx, { ...DEFAULTS, reservedTokens: 0 })
+  assert.equal(probes, 0, '启动时没有 live agent，探测只能由旧事件 handler 触发')
+  const handler = ctx.handlers.get('agent/request-error')
+  assert.equal(typeof handler, 'function')
+  assert.equal(typeof ctx.handlers.get('agent/request-finish'), 'function', '0.3.x 版本值只作记录；实际仍走桥接两代')
+  let nextCalls = 0
+  const next = () => { nextCalls += 1 }
+  await handler({ agent: { id: 'legacy-1' }, turn: 5, failure: { code: 'CONTENT_REFUSED' } }, next)
+  assert.equal(probes, 1, '旧事件收到非超窗失败也要先补探零痕迹 mode（冷 cache 行为不变）')
+  assert.equal(nextCalls, 1)
+  assert.equal(onlyKind(session, NOTICE_KIND).length, 0, '非超窗失败不写提示')
+  const aborted = new AbortController()
+  aborted.abort()
+  await handler({ agent: { id: 'legacy-2' }, turn: 5, signal: aborted.signal, failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } }, next)
+  assert.equal(probes, 2, '已取消的旧事件仍先补探（与取消判断之前的旧顺序一致）')
+  assert.equal(nextCalls, 2)
+  assert.equal(onlyKind(session, NOTICE_KIND).length, 0, '已取消的旧事件不写提示')
+  await handler({ agent: { id: 'legacy-3' }, turn: 5 }, next)
+  assert.equal(probes, 3, '缺 failure 的旧事件也先补探')
+  assert.equal(nextCalls, 3)
+  assert.equal(onlyKind(session, NOTICE_KIND).length, 0, '缺 failure 的旧事件不写提示')
+  await handler({ agent: { id: 'legacy-4' }, turn: 5, failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } }, next)
+  assert.equal(probes, 4, '真实超窗也先补探再处理')
+  assert.equal(nextCalls, 4)
+  assert.equal(onlyKind(session, NOTICE_KIND).length, 1, '旧事件的真实超窗仍按原行为写一次提示')
+
+  const calls = []
+  const handlers = new Map()
+  const ctxObj = { on: (event, fn) => { handlers.set(event, fn); return () => {} } }
+  const log = (event) => calls.push(event)
+  const failing = async () => { throw new Error('adapter callback failed') }
+  attachLegacyRequestFailure(ctxObj, failing, log)
+  attachFinishRequestFailure(ctxObj, failing, log)
+  let hookNext = 0
+  const overflowError = { agent: { id: 'a1' }, turn: 1, failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } }
+  await handlers.get('agent/request-error')(overflowError, () => { hookNext += 1 })
+  await handlers.get('agent/request-finish')(
+    { agent: { id: 'a1' }, turn: 1, reason: { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } } },
+    () => { hookNext += 1 },
+  )
+  assert.deepEqual(calls, ['request-error-handler', 'request-finish-handler'], '两代适配器异常日志键各自保持原名')
+  assert.equal(hookNext, 2, '回调抛错仍各调用一次 next')
+})
+
+await check('request-finish 热路径：next 同步抛错也不重复调用 next', async () => {
+  const session = usageSession(100)
+  const ctx = usageCtx(session)
+  apply(ctx, { ...DEFAULTS, reservedTokens: 0 })
+  const handler = ctx.handlers.get('agent/request-finish')
+  let calls = 0
+  await assert.rejects(
+    handler({ agent: { id: 'a1' }, turn: 5, reason: { kind: 'stop' } }, () => {
+      calls += 1
+      throw new Error('inner listener failed')
+    }),
+    /inner listener failed/,
+  )
+  assert.equal(calls, 1, 'next 只能调用一次')
+  assert.equal(onlyKind(session, NOTICE_KIND).length, 0)
 })
 
 await check('超窗口：中间成功收尾过一轮，计数清零（重新从"可能自愈"开始）', async () => {
@@ -2372,11 +2861,11 @@ await check('超窗口：中间成功收尾过一轮，计数清零（重新从"
   const inner = ctx.get
   ctx.get = (name) => (name === 'goals' ? { disarm: () => { disarmed += 1 } } : inner(name))
   apply(ctx, { ...DEFAULTS, reservedTokens: 0 })
-  const handler = ctx.handlers.get('agent/request-error')
+  const handler = ctx.handlers.get('agent/request-finish')
   const agent = wakeAgent()
-  await handler({ agent, turn: 5, failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } }, () => {})
+  await handler({ agent, turn: 5, reason: { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } } }, () => {})
   await ctx.handlers.get('agent/turn-stopping')({ turn: 5, signal: new AbortController().signal, agent }, () => {})
-  await handler({ agent, turn: 6, failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } }, () => {})
+  await handler({ agent, turn: 6, reason: { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } } }, () => {})
   assert.equal(disarmed, 0, '中间成功过一轮，下一次超窗仍算"第一次"')
 })
 
@@ -2391,11 +2880,11 @@ await check('超窗口：静默子代理收尾也会清零，不会把两次隔�
   ctx.get = (name) => (name === 'goals' ? { disarm: () => { disarmed += 1 } } : inner(name))
   ctx.agents = { requireInitiator: () => sub, get: (id) => (id === 'sub-1' ? sub : null) }
   apply(ctx, { ...DEFAULTS, reservedTokens: 0, notice: { ...DEFAULTS.notice, notifySubagents: false } })
-  const handler = ctx.handlers.get('agent/request-error')
-  await handler({ agent: sub, turn: 5, failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } }, () => {})
+  const handler = ctx.handlers.get('agent/request-finish')
+  await handler({ agent: sub, turn: 5, reason: { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } } }, () => {})
   // 这一轮正常收尾（静默子代理，插件不投递任何东西，但计数要清）
   await ctx.handlers.get('agent/turn-stopping')({ turn: 5, signal: new AbortController().signal, agent: sub }, () => {})
-  await handler({ agent: sub, turn: 6, failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } }, () => {})
+  await handler({ agent: sub, turn: 6, reason: { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } } }, () => {})
   assert.equal(disarmed, 0, '中间成功过一轮，下一次超窗仍算"第一次"（静默子代理同样适用）')
 })
 
@@ -2502,6 +2991,22 @@ await check('rc.1 roots() 存在时运行期根身份优先：以根恢复的子
   })
 })
 
+await check('C5：agents.roots() 返回空数组时继续看会话头（不直接误判根）', async () => {
+  await withScratchHome(async () => {
+    const session = usageSession(100)
+    session.id = 'sub-empty-roots'
+    session.header = { version: 4, id: 'sub-empty-roots', createdAt: 0, isSeeded: false, origin: 'subagent' }
+    const ctx = usageCtx(session)
+    ctx.agents = { requireInitiator: () => ({ id: 'sub-empty-roots' }), roots: () => [] }
+    apply(ctx, { ...DEFAULTS, reservedTokens: 0, notice: { ...DEFAULTS.notice, notifySubagents: false } })
+    const step = STEP(3, 1)
+    step.agent.id = 'sub-empty-roots'
+    step.agent.session = session
+    await ctx.handlers.get('agent/pre-step')(step, () => {})
+    assert.equal(onlyKind(session, MARKER_KIND).length, 0, 'roots 为空时仍应由 header 认出子代理')
+  })
+})
+
 await check('header 为空且没有 roots()：按根处理（宁可多标记，不静默主会话）', async () => {
   await withScratchHome(async () => {
     const session = usageSession(100)
@@ -2564,6 +3069,13 @@ await check('rc.2：header 没有 origin/depth 时读运行期 options.subagentD
     await ctx.handlers.get('agent/pre-step')(step, () => {})
     assert.equal(onlyKind(session, MARKER_KIND).length, 0, '只设运行期 depth 的子代理也要认出来')
   })
+})
+
+await check('promptAudience：assemble 只带 scope（agent 对象）时也按子代理身份选文案', async () => {
+  const header = { version: 4, id: 'scope-sub', createdAt: 0, isSeeded: false, origin: 'subagent' }
+  const ctx = { agents: {}, sessions: { get: (id) => (id === 'scope-sub' ? { id, header } : undefined) } }
+  assert.equal(promptAudience(ctx, { scope: { id: 'scope-sub' } }), true, 'scope-only 也要判成子代理')
+  assert.equal(promptAudience(ctx, { scope: { id: 'scope-root' } }), false, '无子代理 header 的 scope 仍是根')
 })
 
 await check('turn-stopping 载荷没带 agent：到线内联已经落地，不依赖收尾载荷', async () => {
@@ -3051,8 +3563,8 @@ await check('apply 接线：rc.5 给工具挂 when，agent/created 后提示段�
   assert.equal(preNext, 1, 'pre-step 必须继续但自身 no-op')
   await ctx.handlers.get('agent/turn-stopping')({ agent: ptcAgent })
   let errorNext = 0
-  await ctx.handlers.get('agent/request-error')({ agent: ptcAgent, failure: { code: 'X' } }, () => { errorNext += 1 })
-  assert.equal(errorNext, 1, 'request-error 必须继续但自身 no-op')
+  await ctx.handlers.get('agent/request-finish')({ agent: ptcAgent, reason: { kind: 'error', failure: { code: 'X' } } }, () => { errorNext += 1 })
+  assert.equal(errorNext, 1, 'request-finish 必须继续但自身 no-op')
   const cmd = ctx.commands[0].handler({ agent: ptcAgent })
   assert.equal(cmd.kind, 'success')
   assert.match(cmd.text, /不参与 Ebbing Context/)

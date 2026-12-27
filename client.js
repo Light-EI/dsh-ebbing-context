@@ -206,7 +206,7 @@ This plugin needs DSH base components (tool registry, system-prompt assembly, se
         detailEn: 'Where the line is drawn. 0.75 means start reminding at 75% of the actual input limit. Actual input limit = context window − output reserve, not the raw window size. It reminds once when crossing the line; staying above it does not nag every turn; dropping below (e.g. after compaction) and crossing again reminds once more.',
       },
       {
-        group: '行为', groupEn: 'Behavior', label: '原文区留住最后几轮', labelEn: 'Raw turns kept', path: ['keepTurns'], kind: 'number', step: 1, min: 1, max: 50,
+        group: '行为', groupEn: 'Behavior', label: '原文区留住最后几轮', labelEn: 'Raw turns kept', path: ['keepTurns'], kind: 'number', step: 1, min: 1, max: 50, integer: true,
         detail: '原文区必须留住的最后 N 轮：compress 的 l0 最多只写到「当前轮 − 1 − N」。当前轮本来就压不了；这条是给最近几轮留缓冲，免得刚压完就要按事件号取回原文。当前占用达到总长线（triggerPct，默认 75%）时，运行时临时按 0 生效（不写回配置）；占用回到线下自动恢复。',
         detailEn: 'The last N turns the raw region must keep: compress l0 can only write up to "current turn − 1 − N". The current turn can never be compressed; this buffer keeps the most recent turns intact so raw text does not have to be fetched back by event number right after a compaction. When current usage reaches the total-length line (triggerPct, default 75%), the runtime temporarily uses 0 (without writing back to config) and restores the configured value once usage drops below the line.',
       },
@@ -272,7 +272,7 @@ This plugin needs DSH base components (tool registry, system-prompt assembly, se
       background: 'color-mix(in srgb, currentColor 6%, transparent)',
       border: '1px solid color-mix(in srgb, currentColor 18%, transparent)',
       borderRadius: '6px',
-      outline: 'none',
+      outlineOffset: '2px',
     }
     const groupStyle = { fontSize: '12px', fontWeight: 600, opacity: 0.55, marginTop: '18px', marginBottom: '2px' }
     // 使用注意：常驻、不折叠、不和错误横幅抢位置——它讲的是"会让插件效果打折"的既有事实。
@@ -508,6 +508,10 @@ This plugin needs DSH base components (tool registry, system-prompt assembly, se
             bad.push({ zh: item.label + '（不能大于 ' + item.max + '）', en: item.labelEn + ' (must be ≤ ' + item.max + ')' })
             continue
           }
+          if (item.integer && !Number.isInteger(num)) {
+            bad.push({ zh: item.label + '（必须是整数）', en: item.labelEn + ' (must be an integer)' })
+            continue
+          }
           ops.push({ op: 'set', path: item.path, value: num })
         }
 
@@ -539,9 +543,11 @@ This plugin needs DSH base components (tool registry, system-prompt assembly, se
 
       const control = (item) => {
         const v = effective(item)
+        const accessibleName = zh ? item.label : item.labelEn
         if (item.kind === 'boolean') {
           return h('input', {
             type: 'checkbox',
+            'aria-label': accessibleName,
             checked: v === true,
             disabled: readonly || busy,
             onChange: (e) => setField(item, e.target.checked),
@@ -550,6 +556,7 @@ This plugin needs DSH base components (tool registry, system-prompt assembly, se
         }
         return h('input', {
           type: 'number',
+          'aria-label': accessibleName,
           value: v === undefined ? '' : String(v),
           disabled: readonly || busy,
           step: item.step,
@@ -578,6 +585,7 @@ This plugin needs DSH base components (tool registry, system-prompt assembly, se
           h('div', { style: groupStyle }, zh ? g.name : g.nameEn),
           g.items.map((item) => {
             const k = keyOf(item)
+            const detailId = 'ec-detail-' + k.replace(/[^A-Za-z0-9_-]/g, '-')
             return h('div', { key: k },
               h('div', { style: rowStyle },
                 h('div', null,
@@ -585,9 +593,11 @@ This plugin needs DSH base components (tool registry, system-prompt assembly, se
                   h('button', {
                     type: 'button',
                     style: linkStyle,
+                    'aria-expanded': open[k] === true,
+                    'aria-controls': detailId,
                     onClick: () => setOpen((prev) => ({ ...prev, [k]: !prev[k] })),
                   }, open[k] ? T.hide : T.detail),
-                  open[k] ? h('div', { style: detailStyle }, zh ? item.detail : item.detailEn) : null,
+                  h('div', { id: detailId, hidden: open[k] !== true, style: detailStyle }, zh ? item.detail : item.detailEn),
                 ),
                 control(item),
               ),
