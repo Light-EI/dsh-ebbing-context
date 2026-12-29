@@ -2746,7 +2746,7 @@ await check('请求失败适配器按运行版本分派：0.4 只接 request-fin
   )
   assert.equal(nextCalls, 2, '成功收尾也必须继续 next')
   assert.equal(onlyKind(modernSession, NOTICE_KIND).length, 1, '成功收尾不写提示')
-  for (const version of ['0.4.0-alpha.2', '0.4.0-alpha.3', '0.4.0-rc.1']) {
+  for (const version of ['0.4.0-alpha.2', '0.4.0-alpha.3', '0.4.0-rc.1', '0.4.0-rc.2']) {
     const versioned = make({ runtimeVersion: version })
     assert.equal(typeof versioned.handlers.get('agent/request-finish'), 'function', `${version} 应走 request-finish`)
     assert.equal(versioned.handlers.get('agent/request-error'), undefined, `${version} 仍属已核对的 0.4.x 新事件代际`)
