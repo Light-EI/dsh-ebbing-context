@@ -7,12 +7,17 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { apply, inject, describeResults, foldPending, receiptLines, resetGrowthBaseline, sceneContinues, sceneOfFlags, RECEIPT_CONTINUE_LINE, RECEIPT_STOP_LINE, RECEIPT_WAKE_TOP_LINE, REMINDER_HEADER } from '../index.js'
-import { readGrowth } from '../lib/state.js'
-import { DEFAULTS } from '../lib/config.js'
+import { readGrowth, writeGrowth } from '../lib/state.js'
+import { DEFAULTS as REAL_DEFAULTS } from '../lib/config.js'
 import { FOLD_NOTE_HEAD, FOLD_NOTE_MARK } from '../lib/callfold.js'
 import { attachLegacyRequestFailure } from '../lib/host/request-error.js'
 import { attachFinishRequestFailure } from '../lib/host/request-finish.js'
 import { promptAudience } from '../lib/host/routing.js'
+
+// 测试主线直接使用真实默认（含三层 45% 门槛）；只有专门隔离增长额度/回灌等力学、
+// 夹具层很小而会被门槛拦下的旧用例，才在各自配置里显式使用 LEGACY_THRESHOLDS_OFF。
+const DEFAULTS = { ...REAL_DEFAULTS }
+const LEGACY_THRESHOLDS_OFF = { minCompressPct: { l1: 0, l2: 0, l3: 0 } }
 
 let passed = 0
 const check = async (name, fn) => {
@@ -317,6 +322,24 @@ function capturePrompt(captured) {
       return () => {}
     },
   }
+}
+
+async function promptAndCompressFor(config) {
+  const session = usageSession(120)
+  const ctx = usageCtx(session)
+  const captured = []
+  const registered = []
+  ctx.tools = {
+    resolve() {},
+    register: (tool) => (registered.push(tool), () => {}),
+    get: (name) => (name === 'session_event_read' || name === 'session_event_search' ? {} : undefined),
+  }
+  ctx.get = (name) => (name === 'systemPrompt' ? capturePrompt(captured) : name === 'commands' ? { register: () => () => {} } : undefined)
+  apply(ctx, config)
+  await warmAgent(ctx)
+  const prompt = captured.map((t) => (typeof t === 'function' ? t({ agent: { id: 'a1' } }) : t)).join('')
+  const compress = registered.find((tool) => tool.name === 'compress')
+  return { prompt, description: compress ? compress.description : '' }
 }
 
 async function warmAgent(ctx, id = 'a1') {
@@ -1407,7 +1430,7 @@ await check('A1：旧到线提醒节点已被一并压走时只清追踪，不�
 // A1：增长 pending 在 pre-step 登记；若同一步随后被宿主 overflow 压缩，turn-stopping
 // 不能拿压缩前的 usage/zone 快照再叫醒。控制组（不压缩）仍应正常 followup，证明夹具里确实有 pending。
 await check('A1：增长 pending 遇到宿主溢出压缩后 turn-stopping 不复用旧快照叫醒（控制组正常叫醒）', async () => {
-  const cfg = { ...DEFAULTS, reservedTokens: 0, triggerPct: 0.99, notice: { ...DEFAULTS.notice, growthTokens: 100 }, budget: { ...DEFAULTS.budget, l1: 0.5 } }
+  const cfg = { ...DEFAULTS, ...LEGACY_THRESHOLDS_OFF, reservedTokens: 0, triggerPct: 0.99, notice: { ...DEFAULTS.notice, growthTokens: 100 }, budget: { ...DEFAULTS.budget, l1: 0.5 } }
   const setup = async () => {
     const session = evolvingSession(3, 150)
     const initialNodes = session.surface.nodes
@@ -1445,6 +1468,7 @@ await check('A1 回归：真实压缩后同一步折叠 + 增长 pending，stepZ
   ctx.tools = { ...ctx.tools, register: (tool) => { registered.push(tool); return () => {} } }
   const cfg = {
     ...DEFAULTS,
+    ...LEGACY_THRESHOLDS_OFF,
     reservedTokens: 0,
     triggerPct: 0.99,
     notice: { ...DEFAULTS.notice, growthTokens: 100 },
@@ -1829,13 +1853,53 @@ await check('区超限：浅层为空时深层也不报（这种表层本身不�
   assert.equal(step.agent.followups.length, 0)
 })
 
+await check('最小可压占比与区超限：L2 超容量、L1 未达门槛时按“浅层压不动”不叫醒（用户确认保持）', async () => {
+  const build = () => {
+    const messages = []
+    const nodes = []
+    let seq = 100
+    const push = (layer, chars) => {
+      const head = `〔${layer}｜T${nodes.length * 2 + 1}–T${nodes.length * 2 + 2}｜ev ${10 + nodes.length}–${20 + nodes.length}〕第 ${nodes.length + 1} 块`
+      messages.push({
+        role: 'user',
+        source: { kind: 'compact-checkpoint' },
+        content: [{ type: 'text', text: head + '\n' + '摘'.repeat(chars) }],
+      })
+      nodes.push(seq++)
+    }
+    push('L1', 300)
+    push('L1', 300)
+    push('L2', 800)
+    push('L2', 800)
+    const session = fakeSession(nodes, messages)
+    session.seq = 1
+    session.requestContext = () => ({ contextWindow: 10000 })
+    session.used = 2000
+    return session
+  }
+  const run = async (cfg) => {
+    const session = build()
+    const ctx = usageCtx(session)
+    apply(ctx, cfg)
+    const step = STEP(3)
+    await ctx.handlers.get('agent/pre-step')(step, () => {})
+    await ctx.handlers.get('agent/turn-stopping')({ turn: 3, signal: step.signal }, () => {})
+    return step
+  }
+  const withThreshold = await run({ ...REAL_DEFAULTS, reservedTokens: 0 })
+  assert.equal(withThreshold.agent.followups.length, 0, 'L1 低于 45% 门槛时 L2 的区超限提醒不叫醒')
+  const off = await run({ ...REAL_DEFAULTS, reservedTokens: 0, minCompressPct: { l1: 0, l2: 0, l3: 0 } })
+  assert.equal(off.agent.followups.length, 1, '对照：关掉门槛后同一夹具发 L2 区超限提醒')
+  assert.match(String(off.agent.followups[0].content[0].text), /L2 区已超设计容量/, '对照提醒明确指出 L2')
+})
+
 await check('增长触发没东西可压：门槛砍到一半、基线前移，压得动时按半个门槛再报', async () => {
   // 块要够大才过成本闸门（地板 139 token；260 字≈156 token）。
   // 窗口放大让区预算不干扰本用例。
   const session = layeredSession(['L1'], 260, 500)
   session.requestContext = () => ({ contextWindow: 100000 })
   const ctx = usageCtx(session)
-  apply(ctx, { ...DEFAULTS, reservedTokens: 0, triggerPct: 0.99, notice: { ...DEFAULTS.notice, growthTokens: 100 } })
+  apply(ctx, { ...DEFAULTS, ...LEGACY_THRESHOLDS_OFF, reservedTokens: 0, triggerPct: 0.99, notice: { ...DEFAULTS.notice, growthTokens: 100 } })
   const t1 = STEP(1)
   await ctx.handlers.get('agent/pre-step')(t1, () => {})
   session.used = 700
@@ -1884,7 +1948,7 @@ await check('增长到量一直压不动：每次只等半个门槛，跨轮继�
   // 块要够大才过成本闸门（地板 139 token；260 字≈156 token）；窗口放大让区预算不干扰本用例。
   session.requestContext = () => ({ contextWindow: 100000 })
   const ctx = usageCtx(session)
-  apply(ctx, { ...DEFAULTS, reservedTokens: 0, triggerPct: 0.99, notice: { ...DEFAULTS.notice, growthTokens: 100 } })
+  apply(ctx, { ...DEFAULTS, ...LEGACY_THRESHOLDS_OFF, reservedTokens: 0, triggerPct: 0.99, notice: { ...DEFAULTS.notice, growthTokens: 100 } })
   const t1 = STEP(1)
   await ctx.handlers.get('agent/pre-step')(t1, () => {})
   // 第一次到量：压不动 → 基线前移到 700、门槛砍到 50
@@ -1926,7 +1990,7 @@ await check('本轮决定不压：growthResetPct = 100 时门槛回原额，重�
   // 块要够大才过成本闸门（地板 139 token；260 字≈156 token）；窗口放大让区预算不干扰本用例。
   session.requestContext = () => ({ contextWindow: 100000 })
   const ctx = usageCtx(session)
-  apply(ctx, { ...DEFAULTS, reservedTokens: 0, triggerPct: 0.99, notice: { ...DEFAULTS.notice, growthTokens: 100, growthResetPct: 100 } })
+  apply(ctx, { ...DEFAULTS, ...LEGACY_THRESHOLDS_OFF, reservedTokens: 0, triggerPct: 0.99, notice: { ...DEFAULTS.notice, growthTokens: 100, growthResetPct: 100 } })
   const t1 = STEP(1)
   await ctx.handlers.get('agent/pre-step')(t1, () => {})
   session.used = 700
@@ -1958,7 +2022,7 @@ await check('本轮决定不压：growthResetPct = 0 时门槛重设到 1 token�
   // 块要够大才过成本闸门（地板 139 token；260 字≈156 token）；窗口放大让区预算不干扰本用例。
   session.requestContext = () => ({ contextWindow: 100000 })
   const ctx = usageCtx(session)
-  apply(ctx, { ...DEFAULTS, reservedTokens: 0, triggerPct: 0.99, notice: { ...DEFAULTS.notice, growthTokens: 100, growthResetPct: 0 } })
+  apply(ctx, { ...DEFAULTS, ...LEGACY_THRESHOLDS_OFF, reservedTokens: 0, triggerPct: 0.99, notice: { ...DEFAULTS.notice, growthTokens: 100, growthResetPct: 0 } })
   const t1 = STEP(1)
   await ctx.handlers.get('agent/pre-step')(t1, () => {})
   session.used = 700
@@ -2025,7 +2089,7 @@ await check('重启后增长累计接着算：基线从盘上回灌，不按当�
     const session = layeredSession(['L1', 'L1'], 260, 300)
     session.id = 'session-restart-growth'
     session.requestContext = () => ({ contextWindow: 100000 })
-    const config = { ...DEFAULTS, reservedTokens: 0, triggerPct: 0.99, notice: { ...DEFAULTS.notice, growthTokens: 100 } }
+    const config = { ...DEFAULTS, ...LEGACY_THRESHOLDS_OFF, reservedTokens: 0, triggerPct: 0.99, notice: { ...DEFAULTS.notice, growthTokens: 100 } }
     // 第一次运行：只把基线定下来（300），不提醒
     const ctx1 = usageCtx(session)
     apply(ctx1, config)
@@ -2173,7 +2237,7 @@ await check('旁路先建了状态（那一步拿不到用量）：下一次仍�
     const session = layeredSession(['L1', 'L1'], 260, 300)
     session.id = 'session-side-path'
     session.requestContext = () => ({ contextWindow: 100000 })
-    const config = { ...DEFAULTS, reservedTokens: 0, triggerPct: 0.99, notice: { ...DEFAULTS.notice, growthTokens: 50 } }
+    const config = { ...DEFAULTS, ...LEGACY_THRESHOLDS_OFF, reservedTokens: 0, triggerPct: 0.99, notice: { ...DEFAULTS.notice, growthTokens: 50 } }
     const ctx = fakeCtx(session)
     ctx.tools = { resolve() {}, register: () => () => {}, get: (name) => (name === 'session_event_read' || name === 'session_event_search' ? {} : undefined) }
     apply(ctx, config)
@@ -2195,7 +2259,7 @@ await check('状态已存在但当时拿不到会话：下一步仍从盘上回�
     const session = layeredSession(['L1', 'L1'], 260, 300)
     session.id = 'session-late-session'
     session.requestContext = () => ({ contextWindow: 100000 })
-    const config = { ...DEFAULTS, reservedTokens: 0, triggerPct: 0.99, notice: { ...DEFAULTS.notice, growthTokens: 50 } }
+    const config = { ...DEFAULTS, ...LEGACY_THRESHOLDS_OFF, reservedTokens: 0, triggerPct: 0.99, notice: { ...DEFAULTS.notice, growthTokens: 50 } }
     const ctx = usageCtx(session)
     const realGet = ctx.sessions.get
     // 第一步：会话服务暂时拿不到 → 状态由轮次标记旁路建出来（hydrate 失败，tokens 仍为 null）
@@ -2218,7 +2282,7 @@ await check('基线比当前用量高（宿主 /compact 后重启）：按当前
     session.id = 'session-shrink-guard'
     session.requestContext = () => ({ contextWindow: 100000 })
     writeGrowth('session-shrink-guard', { tokens: 1000, growthQuota: 50, lineOn: false })
-    const config = { ...DEFAULTS, reservedTokens: 0, triggerPct: 0.99, notice: { ...DEFAULTS.notice, growthTokens: 100 } }
+    const config = { ...DEFAULTS, ...LEGACY_THRESHOLDS_OFF, reservedTokens: 0, triggerPct: 0.99, notice: { ...DEFAULTS.notice, growthTokens: 100 } }
     const ctx = usageCtx(session)
     apply(ctx, config)
     await ctx.handlers.get('agent/pre-step')(STEP(1), () => {})
@@ -2886,6 +2950,7 @@ await check('超窗口：静默子代理收尾也会清零，不会把两次隔�
   await ctx.handlers.get('agent/turn-stopping')({ turn: 5, signal: new AbortController().signal, agent: sub }, () => {})
   await handler({ agent: sub, turn: 6, reason: { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } } }, () => {})
   assert.equal(disarmed, 0, '中间成功过一轮，下一次超窗仍算"第一次"（静默子代理同样适用）')
+  assert.equal(onlyKind(session, NOTICE_KIND).length, 2, 'quiet 子代理仍收到两条请求失败超窗诊断')
 })
 
 // —— 0.2.2-rc.2：宿主删掉了 agents.roots()，子代理身份改由持久化会话头给出 ——
@@ -3486,12 +3551,14 @@ await check('resetGrowthBaseline 清掉 compressible/envBlocked/compressTurn/com
     envBlocked: { l0: false },
     compressTurn: 3,
     compressKeep: 2,
+    compressGate: 'sig',
     growthQuota: 500,
     growthLamp: true,
     growthPending: 3,
     zonesTurn: 3,
     zonesOver: { l1: { used: 999, limit: 1 } },
     lineOn: false,
+    lineRemindedRatio: 0.8,
   }
   const state = new Map([['a1', st]])
   resetGrowthBaseline(ctx, { id: 'a1' }, cfg, state, () => {})
@@ -3499,9 +3566,11 @@ await check('resetGrowthBaseline 清掉 compressible/envBlocked/compressTurn/com
   assert.equal(st.envBlocked, null, 'envBlocked 必须清')
   assert.equal(st.compressTurn, null, 'compressTurn 必须清')
   assert.equal(st.compressKeep, null, 'compressKeep 必须清')
+  assert.equal(st.compressGate, null, 'compressGate 缓存签名必须清')
   assert.equal(st.zonesTurn, null, 'zonesTurn 区快照必须清')
   assert.equal(st.zonesOver, null, 'zonesOver 区超限快照必须清')
   assert.equal(st.lineOn, true, '到线灯按压缩后 ratio 复位')
+  assert.equal(st.lineRemindedRatio, 0.8, '仍在线上时保留上次提醒比例，不清成空')
 })
 
 await check('apply 接线：rc.5 给工具挂 when，agent/created 后提示段按 works 返回', async () => {
@@ -3682,6 +3751,381 @@ await check('presetSync 关闭时 configEditor 晚到也不写宿主配置', asy
   ctx.provide('configEditor', editor)
   await new Promise((resolve) => setTimeout(resolve, 50))
   assert.equal(edits.length, 0, '开关关闭时任何重试都不能写 preset')
+})
+
+// 2026-12-29 用户要求：最小可压占比硬门槛进入 pre-step 的“压得动”判据；
+// 到总长线时门槛按 0 生效，地图也要写明。
+await check('最小可压占比拦住增长提醒；到总长线后解除并在地图说明', async () => {
+  const setup = async (thresholdsOn) => {
+    const session = evolvingSession(3, 400)
+    session.used = 300
+    session.seq = 1
+    const ctx = usageCtx(session)
+    const agent = wakeAgent()
+    const cfg = {
+      ...REAL_DEFAULTS,
+      reservedTokens: 0,
+      triggerPct: 0.75,
+      budget: { ...REAL_DEFAULTS.budget, l1: 0.5 },
+      notice: { ...REAL_DEFAULTS.notice, growthTokens: 50 },
+      minCompressPct: thresholdsOn
+        ? { ...REAL_DEFAULTS.minCompressPct }
+        : { l1: 0, l2: 0, l3: 0 },
+    }
+    apply(ctx, cfg)
+    const s1 = STEP(1, 1, { agent })
+    await ctx.handlers.get('agent/pre-step')(s1, () => {})
+    session.used = 500
+    session.seq += 1
+    const s2 = STEP(2, 1, { agent })
+    await ctx.handlers.get('agent/pre-step')(s2, () => {})
+    await ctx.handlers.get('agent/turn-stopping')({ turn: 2, signal: s2.signal, agent }, () => {})
+    return { session, ctx, agent }
+  }
+  const blocked = await setup(true)
+  assert.equal(blocked.agent.followups.length, 0, 'L1 低于 45% 门槛时增长提醒不叫醒')
+  const open = await setup(false)
+  assert.equal(open.agent.followups.length, 1, '门槛关闭（0）时同一夹具正常增长叫醒')
+
+  blocked.session.used = 3200 // 4000 窗口的 80%，到总长线
+  blocked.session.seq += 1
+  const s3 = STEP(3, 1, { agent: blocked.agent })
+  await blocked.ctx.handlers.get('agent/pre-step')(s3, () => {})
+  const notices = onlyKind(blocked.session, NOTICE_KIND)
+  assert.equal(notices.length, 1, '到线提醒不判可压性，照常内联')
+  const text = String(notices[0].data.content[0].text)
+  assert.match(text, /最小可压占比本步按 0 生效/, '地图说明门槛到线时按 0')
+  assert.match(text, /可写 to 的序号/, '低占比的 L1 在到线后进入可压位置')
+})
+
+// 2026-12-29 用户要求：到总长线后每再增加一个可配置步长（默认 5 个百分点）重复提醒一次，
+// 回落到线下复位；一步跨多档只发一条；每次仍是当步内联并附最新地图。
+await check('到线后重复提醒：按 5 个百分点步长、跨档只发一条、线下复位', async () => {
+  const session = lineSession(3100) // 4000 窗口的 77.5%
+  session.seq = 1
+  const ctx = usageCtx(session)
+  apply(ctx, LINE_CONFIG)
+  const agent = wakeAgent()
+  const pre = async (turn, step = 1) => {
+    const s = STEP(turn, step, { agent })
+    await ctx.handlers.get('agent/pre-step')(s, () => {})
+    return s
+  }
+  await pre(1, 1)
+  let notices = onlyKind(session, NOTICE_KIND)
+  assert.equal(notices.length, 1, '首次到线内联一条')
+  let text = String(notices[0].data.content[0].text)
+  assert.match(text, /到了 75% 的提醒线/, '首次提醒保持原句')
+  assert.doesNotMatch(text, /固定档位重复提醒|每 5 个百分点一档/, '首次不是重复提醒')
+
+  session.used = 3300 // 82.5%，跨过一个 5 个百分点档
+  session.seq += 1
+  await pre(2, 1)
+  notices = onlyKind(session, NOTICE_KIND)
+  assert.equal(notices.length, 2, '每增加 5 个百分点重复一条')
+  text = String(notices[1].data.content[0].text)
+  assert.match(text, /已越过 75% 的提醒线/, '重复提醒说明已越过旧提醒线')
+  assert.match(text, /到线后按固定档位重复提醒：从提醒线起每 5 个百分点一档，占用进入下一档才再提醒/, '重复提醒写明固定档位、步长与复位规则')
+  assert.doesNotMatch(text, /距上次提醒又过了一段/, '重复提醒不套用“上次压得不够”的旧句')
+
+  session.used = 3700 // 92.5%：从 82.5 一步跨过 85、90 两档
+  session.seq += 1
+  await pre(3, 1)
+  notices = onlyKind(session, NOTICE_KIND)
+  assert.equal(notices.length, 3, '一步跨多档只发一条，不按档位数补发')
+  text = String(notices[2].data.content[0].text)
+  assert.match(text, /92\.5%/, '提醒写当前占用')
+  assert.match(text, /已越过 75% 的提醒线/, '跨多档后的提醒是重复提醒')
+
+  session.used = 3720 // 93.0%：重复提醒后再略涨，仍在 90–95 档内
+  session.seq += 1
+  await pre(4, 1)
+  notices = onlyKind(session, NOTICE_KIND)
+  assert.equal(notices.length, 3, '重复提醒后必须更新上次比例：同档再涨一点不刷屏')
+
+  session.used = 3800 // 95.0%：跨到下一档
+  session.seq += 1
+  await pre(5, 1)
+  notices = onlyKind(session, NOTICE_KIND)
+  assert.equal(notices.length, 4, '过了下一档才再提醒一条')
+  text = String(notices[3].data.content[0].text)
+  assert.match(text, /已越过 75% 的提醒线/, '到下一档仍是重复提醒')
+  assert.match(text, /95%/, '提醒写 95% 当前占用')
+
+  session.used = 2900 // 回落到线下
+  session.seq += 1
+  await pre(6, 1)
+  notices = onlyKind(session, NOTICE_KIND)
+  assert.equal(notices.length, 4, '掉回线下本身不补提醒')
+  session.used = 3100 // 再次越线
+  session.seq += 1
+  await pre(7, 1)
+  notices = onlyKind(session, NOTICE_KIND)
+  assert.equal(notices.length, 5, '线下复位后再越线重新提醒')
+  text = String(notices[4].data.content[0].text)
+  assert.match(text, /到了 75% 的提醒线/, '复位后按首次提醒文案')
+
+  session.used = 3199 // 79.975%：仍锚在 75–80 的固定档内
+  session.seq += 1
+  await pre(8, 1)
+  notices = onlyKind(session, NOTICE_KIND)
+  assert.equal(notices.length, 5, '固定档位锚在 75/80/85：79.975% 不再提醒')
+  session.used = 3200 // 80.0%：下一条固定档
+  session.seq += 1
+  await pre(9, 1)
+  notices = onlyKind(session, NOTICE_KIND)
+  assert.equal(notices.length, 6, '到固定档位 80% 才再提醒')
+  assert.match(String(notices[5].data.content[0].text), /已越过 75% 的提醒线/, '80% 这一条仍是重复提醒')
+})
+
+await check('重复提醒步长设为 0：只保留首次到线提醒', async () => {
+  const session = lineSession(3100)
+  session.seq = 1
+  const ctx = usageCtx(session)
+  apply(ctx, { ...LINE_CONFIG, lineRepeatStepPct: 0 })
+  const agent = wakeAgent()
+  const s1 = STEP(1, 1, { agent })
+  await ctx.handlers.get('agent/pre-step')(s1, () => {})
+  session.used = 3700
+  session.seq += 1
+  const s2 = STEP(2, 1, { agent })
+  await ctx.handlers.get('agent/pre-step')(s2, () => {})
+  const notices = onlyKind(session, NOTICE_KIND)
+  assert.equal(notices.length, 1, '步长为 0 时占用继续增加也不再重复提醒')
+})
+
+// 升级路径：0.2.38 落盘的状态只有 lineOn=true、没有 lineRemindedRatio。
+// 不能补发历史提醒，但必须在第一步按当前比例收养，否则升级后永远不会再重复提醒。
+await check('旧状态收养：lineOn 已亮但没有 lineRemindedRatio 时按当前比例收养，之后仍会重复', async () => {
+  await withScratchHome(async () => {
+    const id = 'session-legacy-line-adopt'
+    writeGrowth(id, { tokens: 3300, growthQuota: 65000, lineOn: true })
+    const session = lineSession(3300) // 82.5%
+    session.id = id
+    session.seq = 1
+    const ctx = usageCtx(session)
+    apply(ctx, LINE_CONFIG)
+    const agent = wakeAgent()
+    const s1 = STEP(1, 1, { agent })
+    await ctx.handlers.get('agent/pre-step')(s1, () => {})
+    assert.equal(onlyKind(session, NOTICE_KIND).length, 0, '旧状态不补发历史到线提醒')
+    const adopted = readGrowth(id)
+    assert.ok(adopted && Math.abs(adopted.lineRemindedRatio - 0.825) < 1e-9, '收养时把当前比例落盘')
+    assert.equal(adopted.lineOn, true, '到线灯保持亮')
+
+    session.used = 3700 // 92.5%，比收养时的 82.5% 多 10 个百分点
+    session.seq += 1
+    const s2 = STEP(2, 1, { agent })
+    await ctx.handlers.get('agent/pre-step')(s2, () => {})
+    const notices = onlyKind(session, NOTICE_KIND)
+    assert.equal(notices.length, 1, '收养之后继续增长仍按步长重复')
+    assert.match(String(notices[0].data.content[0].text), /已越过 75% 的提醒线/, '提醒文案必须是重复而不是首次')
+  })
+})
+
+// Nit 4：关掉提醒总开关后，连轮末补的“旧地图过期”校正也必须停；它不能绕开 notice.enabled。
+await check('Nit 4：notice.enabled=false 时收尾不追加旧地图过期校正', async () => {
+  await withScratchHome(async () => {
+    const id = 'session-notice-off-stale'
+    const session = evolvingSession(3, 150)
+    session.id = id
+    session.seq = 1
+    session.used = 3300
+    const oldSeq = session.surface.nodes[0]
+    writeGrowth(id, {
+      tokens: 3300,
+      growthQuota: 65000,
+      lineOn: true,
+      lineRemindedRatio: 0.825,
+      lineInlineUsed: 3300,
+      lineInlineNodeSeq: oldSeq,
+    })
+    const ctx = usageCtx(session)
+    apply(ctx, { ...LINE_CONFIG, notice: { ...LINE_CONFIG.notice, enabled: false } })
+    const agent = wakeAgent()
+    const s1 = STEP(1, 1, { agent })
+    await ctx.handlers.get('agent/pre-step')(s1, () => {})
+    assert.equal(onlyKind(session, NOTICE_KIND).length, 0, '关提醒时不发到线提醒')
+    session.used = 3000
+    await ctx.handlers.get('agent/turn-stopping')({ agent, turn: 1, signal: s1.signal }, () => {})
+    assert.equal(onlyKind(session, 'ebbing-context-notice').length, 0, '关提醒时旧地图校正也不能追加')
+  })
+})
+
+// Nit 5：门槛文案必须按实际配置生成；三层全关时不能还在提示词/工具描述里说“有门槛”。
+await check('Nit 5：三层阈值全 0 时，系统提示与 compress 描述都不提门槛', async () => {
+  const { prompt, description } = await promptAndCompressFor({ ...DEFAULTS, minCompressPct: { l1: 0, l2: 0, l3: 0 } })
+  assert.doesNotMatch(prompt, /最小可压占比|低于门槛的层/)
+  assert.doesNotMatch(description, /最小可压占比|低于门槛的层/)
+  assert.match(description, /L1\/L2 不足 2 块、只剩被保护的最后几轮时不用给/, '全关时级联括号里也不能留门槛子句')
+})
+
+await check('Nit 5：阈值部分开启只列开启的层，三层都开用配置原值', async () => {
+  const partial = await promptAndCompressFor({ ...DEFAULTS, minCompressPct: { l1: 20, l2: 0, l3: 45 } })
+  assert.match(partial.prompt, /已启用的最小可压占比（L1 20%、L3 45%）/)
+  assert.match(partial.description, /已启用的最小可压占比（L1 20%、L3 45%）/)
+  assert.doesNotMatch(partial.prompt, /L2 (?:0|45)%/)
+  assert.ok(partial.description.includes('或本层低于最小可压占比时不用给'), '部分开启时级联括号仍要保留门槛子句')
+
+  const all = await promptAndCompressFor({ ...DEFAULTS, minCompressPct: { l1: 10, l2: 20.5, l3: 45 } })
+  assert.match(all.prompt, /已启用的最小可压占比（L1 10%、L2 20\.5%、L3 45%）/)
+  assert.match(all.description, /已启用的最小可压占比（L1 10%、L2 20\.5%、L3 45%）/)
+})
+
+// Nit 1：lineRemindedRatio 的三处复位（掉回线下、旧地图校正、压缩成功掉回线下）与
+// “仍在线上不复位”的条件都要有独立断言。
+await check('Nit 1：到线后落回线下，lineRemindedRatio 随 lineOn 一起复位并落盘', async () => {
+  await withScratchHome(async () => {
+    const id = 'session-nit1-line-reset'
+    // 76% → 74%：跌幅不到 5%，不会被“旧地图过期校正”那条路顺带清掉比例，
+    // 只走 remindIfNeeded 的掉线复位，保证这条测试真的钉住第一处复位。
+    const session = lineSession(3040)
+    session.id = id
+    session.seq = 1
+    const ctx = usageCtx(session)
+    apply(ctx, LINE_CONFIG)
+    const agent = wakeAgent()
+    const s1 = STEP(1, 1, { agent })
+    await ctx.handlers.get('agent/pre-step')(s1, () => {})
+    const first = readGrowth(id)
+    assert.ok(first && Math.abs(first.lineRemindedRatio - 0.76) < 1e-9, '首次到线提醒后记录当时比例')
+    assert.equal(first.lineOn, true, '到线灯亮')
+    session.used = 2960
+    session.seq += 1
+    const s2 = STEP(2, 1, { agent })
+    await ctx.handlers.get('agent/pre-step')(s2, () => {})
+    const reset = readGrowth(id)
+    assert.equal(reset.lineOn, false, '掉回线下 lineOn 必须复位')
+    assert.equal(reset.lineRemindedRatio, null, '掉回线下 lineRemindedRatio 必须复位')
+  })
+})
+
+await check('Nit 1：旧地图过期校正同时复位 lineRemindedRatio 并落盘', async () => {
+  await withScratchHome(async () => {
+    const id = 'session-nit1-stale-reset'
+    const session = evolvingSession(3, 150)
+    session.id = id
+    // 97.5% → 90%：跌幅超过 5% 但仍在线上，只由 turn-stopping 的旧地图校正复位，
+    // 不走掉回线下的复位，也不触发同一 pre-step 里的新到线提醒。
+    session.used = 3900
+    const ctx = usageCtx(session)
+    apply(ctx, LINE_CONFIG)
+    const agent = wakeAgent()
+    const s1 = STEP(1, 1, { agent })
+    await ctx.handlers.get('agent/pre-step')(s1, () => {})
+    const reminder = onlyKind(session, NOTICE_KIND)
+    assert.equal(reminder.length, 1, '先有到线内联提醒')
+    const first = readGrowth(id)
+    assert.ok(first && Math.abs(first.lineRemindedRatio - 0.975) < 1e-9, '到线状态落盘')
+    session.used = 3600
+    session.seq += 1
+    await ctx.handlers.get('agent/turn-stopping')({ agent, turn: 1, signal: s1.signal }, () => {})
+    assert.equal(onlyKind(session, 'ebbing-context-notice').length, 1, '旧地图校正已追加')
+    const reset = readGrowth(id)
+    assert.equal(reset.lineOn, false, '校正后 lineOn 复位')
+    assert.equal(reset.lineRemindedRatio, null, '校正后 lineRemindedRatio 复位')
+    assert.ok(session.surface.nodes.includes(reminder[0].seq), '旧提醒节点仍在表层')
+  })
+})
+
+await check('Nit 1：压缩成功掉回线下时 lineRemindedRatio 复位并落盘', async () => {
+  await withScratchHome(async () => {
+    const id = 'session-nit1-compress-reset'
+    const session = usageSession(500)
+    session.id = id
+    const ctx = usageCtx(session)
+    const agent = { id: 'a1' }
+    const st = { tokens: 800, lineOn: true, lineRemindedRatio: 0.8 }
+    const state = new Map([[agent.id, st]])
+    resetGrowthBaseline(ctx, agent, { ...DEFAULTS, reservedTokens: 0 }, state, () => {})
+    assert.equal(st.lineOn, false, '掉回线下 lineOn 复位')
+    assert.equal(st.lineRemindedRatio, null, '掉回线下 lineRemindedRatio 复位')
+    const saved = readGrowth(id)
+    assert.ok(saved, '压缩后状态已落盘')
+    assert.equal(saved.lineOn, false, '盘上 lineOn 也是灭的')
+    assert.equal(saved.lineRemindedRatio, null, '盘上 lineRemindedRatio 也是空')
+  })
+})
+
+// 防御分支：旧状态/异常恢复可能留下 lineOn=false 但比例非空；掉回线下时也要清掉比例。
+// 没有这一条，remindIfNeeded 中 `|| st.lineRemindedRatio !== null` 这个条件就没有测试钉住。
+await check('Nit 1：lineOn=false 但残留比例时，掉回线下仍清掉 lineRemindedRatio', async () => {
+  await withScratchHome(async () => {
+    const id = 'session-nit1-ratio-leftover'
+    writeGrowth(id, { tokens: 2900, growthQuota: 65000, lineOn: false, lineRemindedRatio: 0.8 })
+    const session = lineSession(2900)
+    session.id = id
+    session.seq = 1
+    const ctx = usageCtx(session)
+    apply(ctx, LINE_CONFIG)
+    const agent = wakeAgent()
+    await ctx.handlers.get('agent/pre-step')(STEP(1, 1, { agent }), () => {})
+    const reset = readGrowth(id)
+    assert.equal(reset.lineOn, false, '灯仍保持灭')
+    assert.equal(reset.lineRemindedRatio, null, '线下必须清掉残留比例')
+  })
+})
+
+// Nit 2：compressGate 签名包含到线状态、三层阈值、三层预算和分母；
+// 同一轮里改阈值或改预算必须让缓存失效并重算“哪层压得动”。
+await check('Nit 2：同一轮改阈值/预算时 compressGate 缓存键失效并重新判定', async () => {
+  await withScratchHome(async () => {
+    const runCase = async (kind, id) => {
+      const session = evolvingSession(3, 400)
+      session.id = id
+      session.seq = 1
+      session.used = 300
+      const ctx = usageCtx(session)
+      const cfg = {
+        ...REAL_DEFAULTS,
+        reservedTokens: 0,
+        triggerPct: 0.75,
+        budget: { ...REAL_DEFAULTS.budget, l1: 0.5 },
+        notice: { ...REAL_DEFAULTS.notice, growthTokens: 50 },
+        minCompressPct: { ...REAL_DEFAULTS.minCompressPct },
+      }
+      apply(ctx, cfg)
+      const agent = wakeAgent()
+      await ctx.handlers.get('agent/pre-step')(STEP(3, 1, { agent }), () => {})
+      session.used = 500
+      session.seq += 1
+      await ctx.handlers.get('agent/pre-step')(STEP(3, 2, { agent }), () => {})
+      // 上一步按默认 45% 门槛把 compressible 缓存成“压不动”；同轮下一步改签名。
+      if (kind === 'threshold') cfg.minCompressPct.l1 = 0
+      else cfg.budget.l1 = 0.2
+      // 上一步“压不动”时已把半额门槛降到 25 并把基线移到 500；要再长 40 才重新触发。
+      session.used = 540
+      session.seq += 1
+      const last = STEP(3, 3, { agent })
+      await ctx.handlers.get('agent/pre-step')(last, () => {})
+      await ctx.handlers.get('agent/turn-stopping')({ turn: 3, signal: last.signal, agent }, () => {})
+      assert.equal(agent.followups.length, 1, `${kind}：签名变化后同一轮必须重算可压并叫醒`)
+    }
+    await runCase('threshold', 'session-nit2-threshold')
+    await runCase('budget', 'session-nit2-budget')
+  })
+})
+
+// 超窗提示是请求失败诊断，不是提醒；关掉提醒总开关不能让它静默。
+await check('超窗提示是故障诊断：notice.enabled=false 时仍追加', async () => {
+  const session = usageSession(100)
+  const ctx = usageCtx(session)
+  apply(ctx, { ...DEFAULTS, reservedTokens: 0, notice: { ...DEFAULTS.notice, enabled: false } })
+  const handler = ctx.handlers.get('agent/request-finish')
+  await handler(
+    { agent: { id: 'a1' }, turn: 5, reason: { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } } },
+    () => {},
+  )
+  const notices = onlyKind(session, NOTICE_KIND)
+  assert.equal(notices.length, 1, '关提醒时请求失败仍给诊断')
+  assert.match(String(notices[0].data.content[0].text), /超窗提示/)
+})
+
+// Nit 8：系统提示必须写明固定档位从提醒线起算，不能只说“每再增加”。
+await check('Nit 8：系统提示写明固定档位锚在提醒线', async () => {
+  const { prompt } = await promptAndCompressFor(DEFAULTS)
+  assert.match(prompt, /已启用的最小可压占比（L1 45%、L2 45%、L3 45%）/, '真实默认 45 门槛进入系统提示')
+  assert.match(prompt, /到线后按固定档位重复提醒：从提醒线起每 5 个百分点一档，占用进入下一档才再提醒/, '系统提示要写明固定档位从提醒线起算')
 })
 
 console.log(`prestep 冒烟测试全部通过（${passed} 项）`)

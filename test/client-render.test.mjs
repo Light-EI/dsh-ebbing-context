@@ -169,7 +169,9 @@ const introOn = applyWith({ locale: makeLocale('zh'), configForms: makeForms({ p
 const readOnly = applyWith({ locale: makeLocale('zh'), configForms: makeForms({ presetSync: false }, false) }) // 只读 profile：弹了也开不了
 
 let failed = 0
+let total = 0
 const check = (name, ok, detail = '') => {
+  total++
   if (!ok) { failed++; console.error(`FAIL ${name}${detail ? `：${detail}` : ''}`) }
 }
 
@@ -313,15 +315,15 @@ check('渲染器按语言二选一（label/detailEn 仍保留两套）', source.
   const tree = view()
   const inputs = all(tree, (n) => n.type === 'input')
   const numbers = inputs.filter((n) => n.props.type === 'number')
-  check('B6：18 个输入控件都有无障碍名称（中文 label）',
-    inputs.length === 18 && inputs.every((n) => typeof n.props['aria-label'] === 'string' && n.props['aria-label'].length > 0),
+  check('B6：22 个输入控件都有无障碍名称（中文 label）',
+    inputs.length === 22 && inputs.every((n) => typeof n.props['aria-label'] === 'string' && n.props['aria-label'].length > 0),
     `inputs=${inputs.length} names=${inputs.map((n) => n.props['aria-label']).join('|')}`)
-  check('B6：数字输入不再写 outline:none，并保留可见焦点轮廓的空间', numbers.length === 12 && numbers.every((n) => n.props.style.outline !== 'none' && n.props.style.outlineOffset),
+  check('B6：数字输入不再写 outline:none，并保留可见焦点轮廓的空间', numbers.length === 16 && numbers.every((n) => n.props.style.outline !== 'none' && n.props.style.outlineOffset),
     JSON.stringify(numbers[0] && numbers[0].props.style))
   const detailButtons = all(tree, (n) => n.type === 'button' && typeof n.props['aria-controls'] === 'string')
   const detailIds = new Set(all(tree, (n) => n.type === 'div' && typeof n.props.id === 'string').map((n) => n.props.id))
-  check('B6：18 个详情按钮都有 aria-expanded 与有效 aria-controls',
-    detailButtons.length === 18 && detailButtons.every((n) => typeof n.props['aria-expanded'] === 'boolean' && detailIds.has(n.props['aria-controls'])),
+  check('B6：22 个详情按钮都有 aria-expanded 与有效 aria-controls',
+    detailButtons.length === 22 && detailButtons.every((n) => typeof n.props['aria-expanded'] === 'boolean' && detailIds.has(n.props['aria-controls'])),
     `buttons=${detailButtons.length} ids=${detailIds.size}`)
   const keepInput = numbers.find((n) => n.props['aria-label'] === '原文区留住最后几轮')
   check('B7：keepTurns 输入在页面上确实被标记为整数约束', !!keepInput && keepInput.props.step === 1 && keepInput.props.min === 1 && keepInput.props.max === 50)
@@ -339,4 +341,4 @@ if (failed) {
   console.error(`client 渲染断言 ${failed} 项失败`)
   process.exit(1)
 }
-console.log('client 渲染与语言跟随冒烟全部通过（59 项）')
+console.log(`client 渲染与语言跟随冒烟全部通过（${total} 项）`)

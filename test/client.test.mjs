@@ -7,7 +7,9 @@ import { DEFAULTS } from '../lib/config.js'
 const text = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 
 let failed = 0
+let total = 0
 const check = (name, ok, detail = '') => {
+  total += 1
   if (!ok) {
     failed++
     console.error(`FAIL ${name}${detail ? `：${detail}` : ''}`)
@@ -54,6 +56,18 @@ check('使用注意写明卸载还原边界',
 check('设置页有 presetSync 布尔字段', text.includes("path: ['presetSync']") && text.includes("label: '关闭标准/创造模式的原生自动压缩'"))
 check('presetSync 详情写明覆盖与还原', text.includes('所有手改（包括 auto 以外的字段）') && text.includes('恢复开启本功能前这两个预设的配置'))
 check('首次安装提示用 shell.overlay 且默认关闭', text.includes("name: 'shell.overlay'") && text.includes('Ebbing Context 已安装'))
+check('设置页有三层独立最小可压占比字段',
+  text.includes("path: ['minCompressPct', 'l1']") && text.includes("path: ['minCompressPct', 'l2']") && text.includes("path: ['minCompressPct', 'l3']"))
+check('最小可压占比文案写明 0 关闭、整层口径与到线按 0',
+  text.includes('0 = 关闭 L1 门槛') && text.includes('整层自估已用') && text.includes('占用达到总长线') && text.includes('L0）不受影响'))
+check('到线重复提醒步长有独立配置字段并写明 0 关闭',
+  text.includes("path: ['lineRepeatStepPct']") && text.includes('到线后重复提醒步长') && text.includes('0 = 关闭重复提醒')
+  && text.includes('固定档位') && text.includes('从提醒线起每这么多百分点一档') && text.includes('79.9%'))
+check('提醒总开关文案区分主动提醒与请求失败诊断',
+  text.includes('主动提醒的总开关') && text.includes('请求失败时的超窗提示属于故障诊断') && text.includes('仍会显示')
+  && text.includes('Master switch for proactive reminders') && text.includes('Request-failure overflow notices are diagnostics')
+  && text.includes('请求失败时的超窗提示属于故障诊断，仍会显示，不受这个选项影响')
+  && text.includes('Request-failure overflow notices are diagnostics and still appear regardless of this option'))
 
 // —— 双语覆盖（2026-11-09） ——
 // 面板是「中文为主、英文为辅」：每个字段的中文标签/说明、每组名、面板级文案都要有英文对应。
@@ -106,4 +120,4 @@ if (failed) {
   console.error(`client 文案断言 ${failed} 项失败`)
   process.exit(1)
 }
-console.log('client 文案、语言与设置页断言全部通过（33 项）')
+console.log(`client 文案、语言与设置页断言全部通过（${total} 项）`)

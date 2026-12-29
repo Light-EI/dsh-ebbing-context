@@ -10,13 +10,14 @@ import { DEFAULTS, NAME, validateConfig, migrateConfig } from './lib/config.js'
 import { renderMap } from './lib/map.js'
 import { estimateTokens } from './lib/tokens.js'
 import { issue, forget } from './lib/license.js'
-import { openCompaction, readZones, zoneOrderFault, worthCompressing, keepTurnsState } from './lib/blocks.js'
+import { openCompaction, readZones, zoneOrderFault, worthCompressing, keepTurnsState, formatThresholdPct, minCompressPctOf } from './lib/blocks.js'
 import {
   readSessionEvents,
   readContextWindow,
   readUsedTokens,
   readReservedTokens,
   budgetFromWindow,
+  readInputBudget,
   isSubagent,
   promptAudience,
   attachRequestFailures,
@@ -74,6 +75,11 @@ try {
     title: Schema.object({
       maxTokens: V(Schema.number().min(4).default(DEFAULTS.title.maxTokens)),
     }).default(DEFAULTS.title),
+    minCompressPct: Schema.object({
+      l1: V(Schema.number().min(0).max(100).default(DEFAULTS.minCompressPct.l1)),
+      l2: V(Schema.number().min(0).max(100).default(DEFAULTS.minCompressPct.l2)),
+      l3: V(Schema.number().min(0).max(100).default(DEFAULTS.minCompressPct.l3)),
+    }).default(DEFAULTS.minCompressPct),
     pruneFirst: V(Schema.boolean().default(DEFAULTS.pruneFirst)),
     foldCallRecord: V(Schema.boolean().default(DEFAULTS.foldCallRecord)),
     notice: Schema.object({
@@ -90,6 +96,7 @@ try {
     // validateConfig 里那条却一直在，于是永远用默认值 2 —— 那种"设了等于没设"比没有控件更坏。
     keepTurns: V(Schema.number().min(1).max(50).default(DEFAULTS.keepTurns)),
     triggerPct: V(Schema.number().min(0.1).max(0.99).default(DEFAULTS.triggerPct)),
+    lineRepeatStepPct: V(Schema.number().min(0).max(100).default(DEFAULTS.lineRepeatStepPct)),
     requireSessionQuery: V(Schema.boolean().default(DEFAULTS.requireSessionQuery)),
     presetSync: V(Schema.boolean().default(DEFAULTS.presetSync)),
   })
@@ -100,8 +107,21 @@ export { Config }
 
 // 系统提示段：由配置渲染，同一份配置下逐字不变，所以不会破坏前缀缓存。
 // 配置改了才变一次——这正是我们要的（提示里的数字必须和设置项一致）。
+function minCompressRuleText(config) {
+  const layers = ['l1', 'l2', 'l3'].filter((key) => minCompressPctOf(config, key) > 0)
+  if (!layers.length) return ''
+  const labels = layers
+    .map((key) => `${key.toUpperCase()} ${formatThresholdPct(minCompressPctOf(config, key))}%`)
+    .join('、')
+  return `已启用的最小可压占比（${labels}）：低于门槛的层本步按没有可压块处理；占用达到总长线时门槛临时按 0 生效，回落到线下恢复。原文（l0）不受这个门槛影响。`
+}
+
 function ebbingPrompt(config, subagent = false) {
   const pct = Math.round(config.triggerPct * 100)
+  const stepPct = typeof config.lineRepeatStepPct === 'number' && Number.isFinite(config.lineRepeatStepPct)
+    ? config.lineRepeatStepPct
+    : DEFAULTS.lineRepeatStepPct
+  const minRule = minCompressRuleText(config)
   // 标题语言只有中文这一种实现：工具参数里给模型的写作要求是写死中文的。
   // 只放"每轮都要用、又没法塞进工具描述"的东西：什么时候该压、块头怎么读、原文去哪取。
   // 填表规矩（四个键各压一层、级联、最后一块不压、to 怎么写、单块上限、被拒了怎么办）
@@ -111,6 +131,8 @@ function ebbingPrompt(config, subagent = false) {
     subagent
       ? `本机装了分层压缩。占用到 ${pct}% 时，插件会在轮内直接提醒你（带当前地图）；其它原因只在每轮开头提醒。提醒是让你先压旧内容，再继续完成父会话交给你的任务：压完必须继续，最后一条给结论；插件不会在轮后另开压缩轮。`
       : `本机装了分层压缩。占用到 ${pct}% 时，插件会在轮内直接提醒你（带当前地图）；最近长了一大截或某层超限时，可能在轮末叫醒你。提醒是让你自己判断要不要压：决定压就真的调用 compress（只回一句"我来压缩"不算），压完按当次提醒和地图的说明继续或收手，不要只交回执。`,
+    ...(stepPct > 0 ? [`到线后按固定档位重复提醒：从提醒线起每 ${stepPct} 个百分点一档，占用进入下一档才再提醒；回落到线下后复位。`] : []),
+    ...(minRule ? [minRule] : []),
     '两个工具：context_map 看当前分层结构和「可压位置」；compress 把最旧的对话折成更短的摘要（填法、级联与上限都写在它的说明与参数里）。',
     '摘要正文由你写进 summary，插件只搬运、不调模型。',
     '形如〔轮次标记〕的那条消息是插件写的轮次分界线，不是用户说的话：它后面紧跟的内容就是它写的那一轮。压缩时 to 的轮号照〔轮次标记〕认；l1/l2 的 to 是块序号，不是轮号。',
@@ -642,6 +664,7 @@ export function apply(ctx, rawConfig = {}) {
       // 到线内联提醒可能在本轮某步写下了旧地图，随后宿主溢出压缩把它替换掉了一半内容。
       // 收尾时再检查一次：旧提醒若还在表层，补一句“地图过期”的校正，免得下一轮照旧轮号压。
       // 会话搜索被关时压缩工具本来停用，不补一句让模型去调用 unavailable 工具的校正。
+      // 提醒总开关关掉时同样不补（correctStaleLineNotice 里也有同一道守卫）。
       if (!stopAgent || !missingSessionQuery(ctx, config, stopAgent)) correctStaleLineNotice(ctx, config, reminded, payload, log)
       if (isSubagent(ctx, payload.agent) && !(config.notice && config.notice.notifySubagents)) {
         // 静默子代理也要清超窗计数：它同样会走请求失败事件记一笔，而收尾被这里早退，
@@ -904,8 +927,9 @@ function remindIfNeeded(ctx, config, state, bySignal, byAgent, payload, log, ste
   // 但它在那一轮里可能把占用压到线下、又被下一条大消息顶回线上——早退时跳过复位，
   // 这次"掉下去又越上来"就永远不报了（回归修复）。
   const aboveLine = keepNow.auto
-  if (!aboveLine && st.lineOn) {
+  if (!aboveLine && (st.lineOn || st.lineRemindedRatio !== null)) {
     st.lineOn = false
+    st.lineRemindedRatio = null
     // 灯灭要落盘：否则重启后 hydrate 回 true，下一次越线会被当成"还亮着"，
     // 吞掉一次到线提醒（回归修复）。
     persistGrowth(ctx, id, st, log)
@@ -925,11 +949,29 @@ function remindIfNeeded(ctx, config, state, bySignal, byAgent, payload, log, ste
   // 上一条到线内联地图若被宿主/插件压缩过，先留下校正并复位指示灯：
   // 后面若仍越线，会照本步的新状态再发一张新地图；否则只校正不重复叫醒。
   correctStaleLineNotice(ctx, config, state, payload, log, usage)
+  // 到线重复提醒：档位固定锚在总长线，从提醒线起每 step 个百分点一档（默认 5），
+  // 进入下一档才再提醒；跨多档只发一条，回落到线下才复位。下一次取当前位置之上的
+  // 固定档（例如 75 线、5 步长：79.9% 之下一次是 80%）。
+  const lineRepeatStepPct = Number.isFinite(config.lineRepeatStepPct)
+    ? config.lineRepeatStepPct
+    : DEFAULTS.lineRepeatStepPct
+  if (aboveLine && st.lineOn && !Number.isFinite(st.lineRemindedRatio) && Number.isFinite(keepNow.ratio)) {
+    // 旧状态或刚启用重复提醒：先按当前比例收养，不额外补一条旧提醒。
+    st.lineRemindedRatio = keepNow.ratio
+    persistGrowth(ctx, id, st, log)
+  }
   // 这一轮本来就是被叫醒的那一轮：不再登记第二条。但到线例外——叫醒轮里跨到线
   // 仍要当步内联提醒（用户 2026-11-14 裁定），所以这个早退移到 onLine 之后。
   const grew = usage.used - st.tokens
   const onLine = aboveLine && !st.lineOn
-  if (!subagent && st.autoTurn === turn && !onLine) {
+  let lineRepeat = false
+  if (!onLine && aboveLine && st.lineOn && lineRepeatStepPct > 0
+    && Number.isFinite(keepNow.ratio) && Number.isFinite(st.lineRemindedRatio)) {
+    const bandOf = (ratio) => Math.floor(((ratio - keepNow.line) * 100) / lineRepeatStepPct + 1e-9)
+    lineRepeat = bandOf(keepNow.ratio) > bandOf(st.lineRemindedRatio)
+  }
+  const lineDue = onLine || lineRepeat
+  if (!subagent && st.autoTurn === turn && !lineDue) {
     forgetPending(bySignal, byAgent, id, payload.signal)
     return
   }
@@ -977,11 +1019,21 @@ function remindIfNeeded(ctx, config, state, bySignal, byAgent, payload, log, ste
   // 「哪一层现在真压得动」只在**可能真开口**时才估（回归修复）：
   // 估 l0 要把整段原文逐个 token 数一遍，而到线、增长、区超限一件都没发生的那一轮，
   // 这份结果算出来只会被丢掉。先看这一轮到底有没有理由发提醒；同一轮只算一次。
-  const maybeTell = onLine || onGrowth ||
+  const maybeTell = lineDue || onGrowth ||
     ['l1', 'l2', 'l3'].some((key) => st.zonesOver && st.zonesOver[key])
-  if (maybeTell && (st.compressTurn !== turn || st.compressKeep !== keepTurnsNow)) {
+  const thresholdSig = ['l1', 'l2', 'l3'].map((key) => {
+    const value = config.minCompressPct && config.minCompressPct[key]
+    return Number.isFinite(value) ? value : ''
+  }).join('/')
+  const budgetSig = ['l1', 'l2', 'l3'].map((key) => {
+    const value = config.budget && config.budget[key]
+    return Number.isFinite(value) ? value : ''
+  }).join('/')
+  const gateSig = `${aboveLine ? 1 : 0}|${thresholdSig}|${budgetSig}|${Number.isFinite(usage.budget) ? usage.budget : ''}`
+  if (maybeTell && (st.compressTurn !== turn || st.compressKeep !== keepTurnsNow || st.compressGate !== gateSig)) {
     st.compressTurn = turn
     st.compressKeep = keepTurnsNow
+    st.compressGate = gateSig
     // 第一步：把表层读出来。读失败按用户 2026-11-05 的裁定**降级**（不抛红）：抛出发生在
     // 用户消息已经被 claim 之后，持续故障时每一轮都会吞掉一条用户消息。
     let live = stepZones
@@ -1022,11 +1074,12 @@ function remindIfNeeded(ctx, config, state, bySignal, byAgent, payload, log, ste
         const keepTurns = keepTurnsNow
         // 叫醒判据比"结构上可压"更严格：成本估不出来时（拿不到原文正文）就不叫醒，
         // 因为叫醒之后大概率只能换来一次失败（成本口径）。
+        const gate = { usage, window: usage.budget }
         st.compressible = {
-          l0: worthCompressing(live, 'l0', keepTurns, config),
-          l1: worthCompressing(live, 'l1', keepTurns, config),
-          l2: worthCompressing(live, 'l2', keepTurns, config),
-          l3: worthCompressing(live, 'l3', keepTurns, config),
+          l0: worthCompressing(live, 'l0', keepTurns, config, gate),
+          l1: worthCompressing(live, 'l1', keepTurns, config, gate),
+          l2: worthCompressing(live, 'l2', keepTurns, config, gate),
+          l3: worthCompressing(live, 'l3', keepTurns, config, gate),
         }
         // l0 压不动有两种原因：内容（只剩 keepTurns 保住的轮）与环境（轮次大纲损坏、
         // 拿不到轮号、缺轮把上界夹住）。只有"内容原因"才该拖住深层的提醒——环境坏掉时
@@ -1053,7 +1106,7 @@ function remindIfNeeded(ctx, config, state, bySignal, byAgent, payload, log, ste
   // 到线不再区分“压不压得动”：越线就当步内联提醒（用户 2026-11-14 裁定）。
   // 真压不动时由 compress 自己拒绝；不再有“停止扩大”的紧急提示分支。
   const reasons = []
-  if (onLine) reasons.push('line')
+  if (lineDue) reasons.push('line')
   // 纯增长触发：一个可压的层都没有时闭嘴（用户要求 第 2 条）。
   // 但闭嘴不等于把这次增长丢掉：把门槛砍到原额的一半、基线前移到当前，
   // 再长半个额度就重新判一次（用户要求 第 2 条）。一直砍不下去说明内容还在长，
@@ -1101,6 +1154,8 @@ function remindIfNeeded(ctx, config, state, bySignal, byAgent, payload, log, ste
     grew,
     usage,
     zoneOver,
+    lineRepeat,
+    lineRemindedRatio: Number.isFinite(keepNow.ratio) ? keepNow.ratio : null,
     count: st.count + 1,
     audience: subagent ? 'subagent' : 'root',
     stepZones,
@@ -1174,6 +1229,7 @@ function newState() {
     // 「哪一层压得动」是按轮缓存的（回归修复）：只有真要发提醒的那一轮才去估 l0 成本。
     compressTurn: null,
     compressKeep: null,
+    compressGate: null,
     // 增长这条触发自己的两格状态（用户要求 第 2 条）：
     // growthQuota = 当前门槛（null 表示用配置里的原额；压不动时砍到一半）
     // growthLamp  = 增长指示灯（亮着表示"已经在等模型动手"，收尾那步才发得出去）
@@ -1188,6 +1244,8 @@ function newState() {
     // 后续如果表层被压缩到低于旧读数，用它来补一张“旧地图过期”的校正。
     lineInlineUsed: null,
     lineInlineNodeSeq: null,
+    // 上一次到线提醒时的宿主比例（用来判断下一次重复提醒的档位；不读回时按当前比例收养）。
+    lineRemindedRatio: null,
     overrideTurn: null,
     // 最后一条〔轮次标记〕指向的轮号：收尾时写 N+1，轮首兜底写 N。
     // 有了它才能判断"这一轮开头到底有没有标记"，以及不重复写。
@@ -1279,6 +1337,7 @@ export function hydrateGrowth(ctx, id, st) {
     if (st.lineInlineTurn === null && typeof saved.lineInlineTurn === 'number') st.lineInlineTurn = saved.lineInlineTurn
     if (st.lineInlineUsed === null && typeof saved.lineInlineUsed === 'number') st.lineInlineUsed = saved.lineInlineUsed
     if (st.lineInlineNodeSeq === null && typeof saved.lineInlineNodeSeq === 'number') st.lineInlineNodeSeq = saved.lineInlineNodeSeq
+    if (st.lineRemindedRatio === null && typeof saved.lineRemindedRatio === 'number') st.lineRemindedRatio = saved.lineRemindedRatio
     return true
   } catch {
     return false
@@ -1300,6 +1359,7 @@ export function persistGrowth(ctx, id, st, log) {
       lineInlineTurn: typeof st.lineInlineTurn === 'number' ? st.lineInlineTurn : null,
       lineInlineUsed: typeof st.lineInlineUsed === 'number' ? st.lineInlineUsed : null,
       lineInlineNodeSeq: typeof st.lineInlineNodeSeq === 'number' ? st.lineInlineNodeSeq : null,
+      lineRemindedRatio: typeof st.lineRemindedRatio === 'number' && Number.isFinite(st.lineRemindedRatio) ? st.lineRemindedRatio : null,
     })
     // 落盘失败不能全静默：用户重启后发现"累计又清零了"，日志里至少得能查到原因。
     // 成功但退到了临时目录也要记：主目录里那份是旧的，只记在这里才看得出真实位置。
@@ -1526,6 +1586,7 @@ function noteUserSpoke(state, payload) {
 // 自己已被压走就不必多写一条。只读当前表层，不影响本轮正常收尾。
 function correctStaleLineNotice(ctx, config, state, payload, log, usageNow = null) {
   try {
+    if (!(config && config.notice && config.notice.enabled)) return false
     const id = payload && payload.agent && payload.agent.id
     if (!id) return false
     const st = state.get(id)
@@ -1546,11 +1607,12 @@ function correctStaleLineNotice(ctx, config, state, payload, log, usageNow = nul
     const from = st.lineInlineUsed
     const text =
       '〔Ebbing Context 提醒校正 · 插件注入，不是用户说的话〕\n' + OWN_SENTINEL + '\n' +
-      '上一条到线提醒里的占用和地图对应的是压缩前的旧表层，已经过期：宿主或插件刚刚替换过其中内容。' +
+      '之前的到线提醒（包括更早的重复提醒）里的占用和地图对应的是压缩前的旧表层，已经过期：宿主或插件刚刚替换过其中内容。' +
       '那张旧地图里的轮号、块序号和“可写位置”都不要再用；需要压时先重新调用 context_map 看当前地图，再按新地图填表。'
     if (!appendOwn(ctx, id, text, CORRECTION_KIND, log)) return false
     st.lineInlineUsed = null
     st.lineInlineNodeSeq = null
+    st.lineRemindedRatio = null
     st.lineOn = false
     persistGrowth(ctx, id, st, log)
     log('line-notice-stale-corrected', { agent: id, from, to: usage.used })
@@ -1613,6 +1675,9 @@ function commitNotice(ctx, st, record, turn, log, inline) {
   }
   if (record.reasons.includes('line')) {
     st.lineOn = true
+    if (typeof record.lineRemindedRatio === 'number' && Number.isFinite(record.lineRemindedRatio)) {
+      st.lineRemindedRatio = record.lineRemindedRatio
+    }
     if (inline) {
       st.lineInlineTurn = turn
       st.lineInlineUsed = record.usage && typeof record.usage.used === 'number' ? record.usage.used : null
@@ -1733,7 +1798,12 @@ function noticeText(ctx, config, record, count, log) {
   const wake = scene === 'root-wake'
   const parts = []
   if (lineNotice) {
-    parts.push(`上下文已用 ${pct}%，到了 ${line}% 的提醒线。现在可以压，位置在下面这张地图里。`)
+    if (record.lineRepeat === true) {
+      const stepPct = Number.isFinite(config.lineRepeatStepPct) ? config.lineRepeatStepPct : DEFAULTS.lineRepeatStepPct
+      parts.push(`上下文已用 ${pct}%，已越过 ${line}% 的提醒线。到线后按固定档位重复提醒：从提醒线起每 ${stepPct} 个百分点一档，占用进入下一档才再提醒；回落到线下后复位。现在可以压，位置在下面这张地图里。`)
+    } else {
+      parts.push(`上下文已用 ${pct}%，到了 ${line}% 的提醒线。现在可以压，位置在下面这张地图里。`)
+    }
     if (wake) {
       // 叫醒轮里跨线：这一轮仍是压缩专用轮，不能出现"继续当前任务/不要结束本轮"。
       // wake 恒非子代理（sceneFor 对子代理只给 sub-line/sub-start），这里不再加子代理句。
@@ -1751,7 +1821,7 @@ function noticeText(ctx, config, record, count, log) {
       ? '这次是「又长了」触发的提醒：这一轮是压缩专用轮，压完就结束本轮，不要继续原来的活。'
       : '这次是「又长了」触发的提醒，不是催你：要压的那几轮如果还没做完、或者内容比较重要，就直接说这一轮不压，按原计划继续。')
   }
-  if (count >= 2 && (reasons.includes('line') || reasons.includes('growth'))) {
+  if (count >= 2 && record.lineRepeat !== true && (reasons.includes('line') || reasons.includes('growth'))) {
     parts.push('距上次提醒又过了一段：如果占用没降，说明上次压得不够；如果降过又涨回来，是新增内容太快。')
   }
   // 区超限只说"哪区、多少"，不再逐区重复级联规矩：级联只在 compress 的描述里写一份，
@@ -1919,6 +1989,7 @@ function contextMapTool(ctx, config, reminded, modeGate) {
 function compressTool(ctx, config, log, foldQueues, reminded, modeGate) {
   const titleLimit = (config.title && config.title.maxTokens) || 50
   const seg = config.segment || {}
+  const thresholdRule = minCompressRuleText(config)
   return {
     name: 'compress',
     description:
@@ -1926,7 +1997,8 @@ function compressTool(ctx, config, log, foldQueues, reminded, modeGate) {
       '摘要正文由你写在 summary 里。四个键各压一层、产物进上一层：' +
       'l0 的产物是 L1 块，l1 的产物是 L2 块，l2 的产物是 L3 块（落在 L3 区尾部，旧 L3 块原样不动），l3 把整个 L3 区压成一块（唯一不写 to 的键）。' +
       '压缩是自下往上长的：哪一层还是空的，就不能压它上面那一层。' +
-      '压哪个键，就必须同批把比它浅、且还能压的层一起压掉，只动深层会整批被拒（L1/L2 不足 2 块、或只剩被保护的最后几轮时不用给）。' +
+      `压哪个键，就必须同批把比它浅、且还能压的层一起压掉，只动深层会整批被拒（L1/L2 不足 2 块、只剩被保护的最后几轮${thresholdRule ? '、或本层低于最小可压占比' : ''}时不用给）。` +
+      thresholdRule +
       '每一层的 to 只写一个锚点：写最小的号 = 只压最老的一段；写最大的号 = 一次把可压段整段压掉（可压段只是"已结束、不在保护范围"，不代表里面的事都已经闭环），通常不是默认选择——要压就压可预见未来不再需要的部分，压到第一个未来还需要的轮次之前就停。' +
       '别压还没做完的轮次：那一轮里的事还在进行（目标还没收尾、todo 没打完、还在验证、等你拍板）就先留着——压掉之后你只剩自己写的那段摘要。' +
       '填表按时间线顺序，最老的一层先写：l3 → l2 → l1 → l0。l0 的 to 写 T 号，l1/l2 写序号，l3 不写 to。' +
@@ -1978,6 +2050,10 @@ function compressTool(ctx, config, log, foldQueues, reminded, modeGate) {
         // 运行时 keepTurns 必须与地图/pre-step 同源：占用达到总长线（triggerPct）时，
         // 这一批 compress 的区间校验也按 0 算；不写回配置，下一轮自动恢复。
         const usageAtCall = sessionAtCall ? readUsage(ctx, sessionAtCall, config) : null
+        const windowAtCall = usageAtCall && Number.isFinite(usageAtCall.budget)
+          ? usageAtCall.budget
+          : (sessionAtCall ? readInputBudget(ctx, sessionAtCall, config) : null)
+        const gateAtCall = { usage: usageAtCall, window: windowAtCall }
         const knownTurn = current && typeof current.turn === 'number'
         const knownStep = current && typeof current.step === 'number'
         if (subagent && noticeOn && (!knownTurn || !knownStep)) {
@@ -2011,7 +2087,7 @@ function compressTool(ctx, config, log, foldQueues, reminded, modeGate) {
         forgetFold(foldQueueFor(foldQueues, agent.id), exec.callId)
         let result
         try {
-          result = await runCompress(ctx, agent, args || {}, runConfig, log)
+          result = await runCompress(ctx, agent, args || {}, runConfig, log, gateAtCall)
         } catch (error) {
           // 兜底：任何没被预料到的异常都要变成一句中文原因，别把 JS 堆栈甩给模型
           result = { ok: false, reason: '压缩时出错了：' + errText(error) }
@@ -2101,9 +2177,14 @@ export function resetGrowthBaseline(ctx, agent, config, state, log) {
     // 不清掉会让余下步骤继续用压缩前的乐观/悲观结果，区超限/增长判据因此漏报。
     st.compressTurn = null
     st.compressKeep = null
+    st.compressGate = null
     // 占用掉下来了：到线指示灯要按压缩后的实际比例复位，否则"掉下去又越上来"不再报。
     // 与地图/pre-step 用同一个 keepTurnsState().auto，避免第三套“到线”表达式在退化读数下分叉。
-    if (usage) st.lineOn = keepTurnsState(config, usage).auto
+    if (usage) {
+      const atLine = keepTurnsState(config, usage).auto
+      st.lineOn = atLine
+      if (!atLine) st.lineRemindedRatio = null
+    }
     // 落盘必须放在指示灯复位**之后**：以前先落盘再复位，盘上留的是压缩前的 lineOn，
     // 重启后会吞掉一次到线提醒（回归修复）。
     persistGrowth(ctx, agent.id, st, log)
@@ -2351,6 +2432,7 @@ export function mergeConfig(raw) {
     segment: { ...DEFAULTS.segment, ...(source.segment || {}) },
     notice: { ...DEFAULTS.notice, ...(source.notice || {}) },
     title: { ...DEFAULTS.title, ...(source.title || {}) },
+    minCompressPct: { ...DEFAULTS.minCompressPct, ...(source.minCompressPct || {}) },
   }
   // keepTurns 的取整与兜底必须落在**运行时出口**（回归修复）：`validateConfig` 收到的是
   // `unwrapVolatile` 造出来的副本，改那个副本不会回流到 raw；而地图与判轮读的是这里。

@@ -42,9 +42,13 @@ const ctx = {
     ? { stateOf: () => ({ turns: [{ turn: 1, seq: 9 }, { turn: 2, seq: 49 }] }) }
     : null),
 }
+// 多数旧用例是小夹具，专门隔离地图行文、地板与范围；它们用门槛 0 的基线，
+// 避免被真实默认 45% 拦住而测不到原本的行文。真实默认 45 的覆盖见文末
+// “最小可压占比”专门用例（含省略 minCompressPct 时的默认回落）。
 const config = {
   keepTurns: 0,
   triggerPct: 0.75,
+  minCompressPct: { l1: 0, l2: 0, l3: 0 },
   budget: { l1: 0.1, l2: 0.06, l3: 0.03 },
   segment: { l1: 5000, l2: 2000, l3: 5000 },
   reservedTokens: 8000,
@@ -729,6 +733,62 @@ check('这句提示只许出现一次（曾因两处拼接写成两遍）', (orp
   check('节点 0 空保护头计入节点/消息差，但单独说明按保护头处理',
     /注意 表层 3 个节点里有 1 个空节点/.test(headText)
       && /其中 1 个是表头节点，按保护头处理/.test(headText), headText.slice(0, 800))
+}
+
+// 2026-12-29：最小可压占比是硬门槛；地图必须同时给出本层实际占比/是否达线，
+// 并在总占用到线时说明门槛按 0 生效（不写回配置）。
+{
+  const l1Block = (i) => ({
+    role: 'user',
+    source: { kind: 'compact-checkpoint' },
+    content: [{ type: 'text', text: `〔L1｜T${i * 2 + 1}–T${i * 2 + 2}｜ev ${10 + i}–${20 + i}〕块${i + 1}\n` + '摘'.repeat(500) }],
+  })
+  const msgs = [{ role: 'system', content: [{ type: 'text', text: 'sys' }] }, l1Block(0), l1Block(1)]
+  const sess = {
+    surface: { nodes: [1, 2, 3] },
+    deriveMessages: () => msgs,
+    requestContext: () => ({ contextWindow: 200000 }),
+    requestHeader: () => ({ config: { maxTokens: 8000 } }),
+  }
+  const c = { sessions: { get: () => sess }, get: () => null }
+  const thresholdCfg = { ...config, minCompressPct: { l1: 45, l2: 45, l3: 45 } }
+  const defaultCfg = { ...config }
+  delete defaultCfg.minCompressPct
+  const defaultText = renderMap(c, agent, defaultCfg, usage).text
+  check('未显式配置 minCompressPct 时按默认 45 展示三层',
+    /最小可压占比：L1 45%（本层实际 [\d.]+%，未达）；L2 45%（本层实际 [\d.]+%，未达）；L3 45%（本层实际 [\d.]+%，未达）/.test(defaultText),
+    defaultText.slice(0, 1200))
+  const below = renderMap(c, agent, thresholdCfg, usage).text
+  check('地图写出每层最小可压占比与实际占比/未达状态',
+    /最小可压占比：L1 45%（本层实际 [\d.]+%，未达）/.test(below)
+      && /低于门槛的层本步按没有可压块处理/.test(below)
+      && /原文（L0）不受这个门槛影响/.test(below), below.slice(0, 1200))
+  check('低于阈值时该层可压位置不列 to，并写明原因',
+    /^l1\s+暂不可用：本层当前自估占本区上限 [\d.]+%，低于最小可压占比 45%；本步按没有可压块处理/m.test(below)
+      && !/^l1\s+.*可写 to/m.test(below), (below.match(/^l1 .*$/m) || [''])[0])
+
+  const lineCfg = { ...thresholdCfg, keepTurns: 0 }
+  const lineUsage = { used: 144000, ratio: 0.75, budget: 192000 }
+  const atLine = renderMap(c, agent, lineCfg, lineUsage).text
+  check('到总长线时地图说明最小可压占比本步按 0 生效',
+    /注意 最小可压占比本步按 0 生效：/.test(atLine) && /配置为 L1 45% \/ L2 45% \/ L3 45%/.test(atLine),
+    atLine.slice(0, 1200))
+  check('到总长线时即使 keepTurns 配置为 0，门槛仍被解除并列出可写 to',
+    /^l1\s+从 L1 层最老块起压到 to 对应的块为止 -> 可写 to 的序号/m.test(atLine), (atLine.match(/^l1 .*$/m) || [''])[0])
+  check('三层阈值都为 0 时地图不出现最小可压占比提示',
+    !renderMap(c, agent, config, usage).text.includes('最小可压占比'))
+
+  const decimalCfg = { ...thresholdCfg, minCompressPct: { l1: 45.55, l2: 45.55, l3: 45.55 } }
+  const decimalText = renderMap(c, agent, decimalCfg, usage).text
+  check('配置的阈值按原值展示：地图不把 45.55 取整成 45.6',
+    /最小可压占比：L1 45\.55%（本层实际 [\d.]+%，未达）/.test(decimalText)
+      && /低于最小可压占比 45\.55%；本步按没有可压块处理/.test(decimalText), decimalText.slice(0, 1200))
+
+  const zeroCapCfg = { ...thresholdCfg, budget: { ...thresholdCfg.budget, l1: 0 } }
+  const zeroCapText = renderMap(c, agent, zeroCapCfg, usage).text
+  check('预算上限为 0 时明确写上限为 0，不冒充取不到上限',
+    /L1 45%（本层预算上限为 0，无法计算占比；本步不按门槛拦截）/.test(zeroCapText)
+      && !/L1 45%（无法判断：取不到本层上限）/.test(zeroCapText), zeroCapText.slice(0, 1200))
 }
 
 if (failed) {

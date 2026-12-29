@@ -1,6 +1,6 @@
 // 区块划分与锚点解析的断言测试（失败以非零退出码结束）。
 // 跑法：node plugin/test/blocks.test.mjs
-import { PRODUCT_FLOOR, canCompressZone, costOfMessage, isTurnBoundaryPair, keepTurnsState, l0CostOf, lastCompressibleTurn, minimumCompressibleCost, parseHeader, projectionValueOf, readZones, resolveTurnAnchor, resolveZoneIndex, routeOf, productFloor, turnBounds, worthCompressing, writableTurns, writableTo, zoneOrderFault, zoneRangeCost } from '../lib/blocks.js'
+import { PRODUCT_FLOOR, canCompressZone, costOfMessage, isTurnBoundaryPair, keepTurnsState, l0CostOf, lastCompressibleTurn, minimumCompressibleCost, minCompressState, parseHeader, projectionValueOf, readZones, resolveTurnAnchor, resolveZoneIndex, routeOf, productFloor, turnBounds, worthCompressing, writableTurns, writableTo, zoneOrderFault, zoneRangeCost } from '../lib/blocks.js'
 
 let failed = 0
 let total = 0
@@ -1350,6 +1350,56 @@ check('轮号写成纯数字时拒因指向地图、不出现示例轮号',
       && canCompressZone(dz, 'l0', 0) === true,
     JSON.stringify({ aligned: dz.aligned, cost: l0CostOf(dz, 0).cost, can: canCompressZone(dz, 'l0', 0) }))
 }
+// 失败判定必须放在文件末尾：以前它被放在中间，后面那批断言失败也不会让进程非零退出。
+// 2026-12-29 用户要求：L1/L2/L3 的最小可压占比（默认 45%，0 关闭），到总长线时按 0。
+{
+  const block = (text) => ({ seq: 1, text })
+  const zonesAt = (text, count = 1) => ({
+    zones: {
+      l1: Array.from({ length: count }, (_, i) => ({ seq: i + 1, text })),
+      l2: [], l3: [],
+    },
+  })
+  const cfgBase = { budget: { l1: 0.1, l2: 0.06, l3: 0.03 }, triggerPct: 0.75 }
+  const cfg = { ...cfgBase, minCompressPct: { l1: 45, l2: 45, l3: 45 } }
+  // 150 个汉字≈90 token；窗口 2000 × budget.l1 0.1 = 200，45% = 90。
+  const at = minCompressState(zonesAt('字'.repeat(150)), 'l1', cfg, null, 2000)
+  check('最小可压占比：恰好 45% 时不算低于门槛',
+    at.configured === 45 && at.used === 90 && at.cap === 200 && at.pct === 45 && at.blocked === false,
+    JSON.stringify(at))
+  const below = minCompressState(zonesAt('字'.repeat(148)), 'l1', cfg, null, 2000)
+  check('最小可压占比：低于 45% 时 blocked（整层自估已用 ÷ 本层预算上限）',
+    below.used === 89 && below.blocked === true, JSON.stringify(below))
+  const defaults = { budget: cfgBase.budget }
+  check('三层默认最小可压占比都是 45%',
+    ['l1', 'l2', 'l3'].every((key) => minCompressState({ zones: { l1: [], l2: [], l3: [] } }, key, defaults, null, 2000).configured === 45))
+  const off = minCompressState(zonesAt(''), 'l1', { ...cfg, minCompressPct: { l1: 0, l2: 45, l3: 45 } }, null, 2000)
+  check('某层阈值设 0 时该层关闭门槛', off.configured === 0 && off.blocked === false, JSON.stringify(off))
+  const noWindow = minCompressState(zonesAt('字'.repeat(150)), 'l1', cfg, null, null)
+  check('读不到本层上限时不误判为低于门槛（无法判断）',
+    noWindow.evaluable === false && noWindow.blocked === false && noWindow.cap === null, JSON.stringify(noWindow))
+  const line = minCompressState(zonesAt('字'.repeat(10)), 'l1', cfg, { ratio: 0.75, used: 750, budget: 1000 }, 1000)
+  check('占用达到总长线时最小可压占比按 0 生效（不写回配置）',
+    line.configured === 45 && line.effective === 0 && line.atLine === true && line.blocked === false, JSON.stringify(line))
+  const offLine = minCompressState(zonesAt('字'.repeat(10)), 'l1', cfg, { used: 749, budget: 1000 }, 1000)
+  check('未到总长线时仍按配置门槛；ratio 缺失可由 used/budget 推导',
+    offLine.effective === 45 && offLine.atLine === false && offLine.blocked === true, JSON.stringify(offLine))
+
+  // canCompressZone / worthCompressing 共用同一门槛：不传 gate 时保留旧行为。
+  const two = zonesAt('字'.repeat(250), 2) // 每块 150、整层 300（含最后一块）
+  const bigCap = { ...cfg, budget: { ...cfg.budget, l1: 0.2 }, requireSessionQuery: true }
+  const gateUnder = { usage: { ratio: 0.10, used: 100, budget: 10000 }, window: 10000 }
+  check('canCompressZone：低于阈值且有 gate 时判不可压；没传 gate 时保留旧判',
+    canCompressZone(two, 'l1', 0, bigCap, gateUnder) === false
+      && canCompressZone(two, 'l1', 0, bigCap) === true
+      && worthCompressing(two, 'l1', 0, bigCap, gateUnder) === false)
+  const gateLine = { usage: { ratio: 0.75, used: 7500, budget: 10000 }, window: 10000 }
+  check('canCompressZone：同一层在到总长线后放行（阈值按 0）',
+    canCompressZone(two, 'l1', 0, bigCap, gateLine) === true)
+  const wide = minCompressState(two, 'l1', bigCap, gateUnder.usage, gateUnder.window)
+  check('整层已用包含最后一块（不是只算可压段）', wide.used === 300 && wide.blocked === true, JSON.stringify(wide))
+}
+
 // 失败判定必须放在文件末尾：以前它被放在中间，后面那批断言失败也不会让进程非零退出。
 if (failed) {
   console.error(`\n${failed} 项失败`)

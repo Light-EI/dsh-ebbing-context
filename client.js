@@ -161,6 +161,21 @@ This plugin needs DSH base components (tool registry, system-prompt assembly, se
         detailEn: 'The third layer keeps only keywords and key sentences, preserving task goals, constraints and conclusions; this caps the whole layer as a share of the actual input limit.',
       },
       {
+        group: '最小可压占比', groupEn: 'Min compress share', label: 'L1 最小可压占比', labelEn: 'L1 minimum compress share', path: ['minCompressPct', 'l1'], kind: 'number', step: 1, min: 0, max: 100,
+        detail: 'L1 整层自估已用达到本层上限（实际输入上限 × budget.l1）的这个百分比才可压；低于时 L1 本步按没有可压块处理。默认 45；0 = 关闭 L1 门槛。占用达到总长线（triggerPct，默认 75%）时按 0 生效，回到线下恢复；原文区（L0）不受影响。L1 未达门槛时不算「还能压」，所以 L2 可以单独压，原级联不变。',
+        detailEn: 'L1 can be compressed only when the whole layer\'s self-estimated usage reaches this percentage of its own cap (actual input limit × budget.l1); below it, L1 is treated as having no compressible blocks this step. Default 45; 0 disables the L1 threshold. When usage reaches the total line (triggerPct, default 75%), the threshold takes effect as 0 for that step and restores below the line; the raw layer (L0) is unaffected. A below-threshold L1 does not count as "still compressible", so L2 can be compressed on its own; the cascade rule is unchanged.',
+      },
+      {
+        group: '最小可压占比', groupEn: 'Min compress share', label: 'L2 最小可压占比', labelEn: 'L2 minimum compress share', path: ['minCompressPct', 'l2'], kind: 'number', step: 1, min: 0, max: 100,
+        detail: 'L2 整层自估已用达到本层上限（实际输入上限 × budget.l2）的这个百分比才可压；低于时 L2 本步按没有可压块处理。默认 45；0 = 关闭 L2 门槛。占用达到总长线（triggerPct，默认 75%）时按 0 生效，回到线下恢复；原文区（L0）不受影响。',
+        detailEn: 'L2 can be compressed only when the whole layer\'s self-estimated usage reaches this percentage of its own cap (actual input limit × budget.l2); below it, L2 is treated as having no compressible blocks this step. Default 45; 0 disables the L2 threshold. When usage reaches the total line (triggerPct, default 75%), the threshold takes effect as 0 for that step and restores below the line; the raw layer (L0) is unaffected.',
+      },
+      {
+        group: '最小可压占比', groupEn: 'Min compress share', label: 'L3 最小可压占比', labelEn: 'L3 minimum compress share', path: ['minCompressPct', 'l3'], kind: 'number', step: 1, min: 0, max: 100,
+        detail: 'L3 整层自估已用达到本层上限（实际输入上限 × budget.l3）的这个百分比才可压；低于时 L3 本步按没有可压块处理。默认 45；0 = 关闭 L3 门槛。占用达到总长线（triggerPct，默认 75%）时按 0 生效，回到线下恢复；原文区（L0）不受影响。',
+        detailEn: 'L3 can be compressed only when the whole layer\'s self-estimated usage reaches this percentage of its own cap (actual input limit × budget.l3); below it, L3 is treated as having no compressible blocks this step. Default 45; 0 disables the L3 threshold. When usage reaches the total line (triggerPct, default 75%), the threshold takes effect as 0 for that step and restores below the line; the raw layer (L0) is unaffected.',
+      },
+      {
         group: '单块上限', groupEn: 'Block limit', label: 'L1 单块上限', labelEn: 'L1 block limit', path: ['segment', 'l1'], kind: 'number', step: 100, min: 64,
         detail: '一个 L1 块正文最多多少 token（按等效 token 算：中文 1 字约 0.6、英文 1 字约 0.3）。超了这次调用会被整批拒绝，拒绝里给出实际值与上限；怎么调整由模型自己判断（换一段更小的范围再压），不要为了塞进上限删内容。',
         detailEn: 'Maximum tokens of one L1 block body (equivalent-token basis: about 0.6 per Chinese character, 0.3 per English character). If exceeded, the whole call is rejected and the rejection reports the actual value and the limit; the model decides how to adjust (compress a smaller range), and must not delete content just to fit.',
@@ -182,8 +197,8 @@ This plugin needs DSH base components (tool registry, system-prompt assembly, se
       },
       {
         group: '提醒', groupEn: 'Reminders', label: '开启提醒', labelEn: 'Enable reminders', path: ['notice', 'enabled'], kind: 'boolean',
-        detail: '提醒的总开关。开着时：75% 到线在当步轮内直接提醒（主/子代理都一样）；根会话的增长/区超限在轮末叫醒，子代理在每轮开头内联提醒。提醒都附当前地图，让模型自己决定压不压——它从不替模型压缩。关掉就完全不提醒，压缩本身不受影响。',
-        detailEn: 'Master switch for reminders. When on: a 75% line crossing is shown inline in the current step (root and subagent alike); root growth/quota reminders wake the model at turn end, subagent ones are inline at turn start. Every reminder carries the current map and lets the model decide — it never compresses on the model\'s behalf. Off means no reminders; compression itself is unaffected.',
+        detail: '主动提醒的总开关。开着时：75% 到线在当步轮内直接提醒（主/子代理都一样）；根会话的增长/区超限在轮末叫醒，子代理在每轮开头内联提醒；旧地图过期校正也会发送。提醒都附当前地图，让模型自己决定压不压——它从不替模型压缩。关掉就不发这些主动提醒（含旧地图校正），压缩本身不受影响；请求失败时的超窗提示属于故障诊断，不受这个开关影响，仍会显示。',
+        detailEn: 'Master switch for proactive reminders. When on: a 75% line crossing is shown inline in the current step (root and subagent alike); root growth/quota reminders wake the model at turn end, subagent ones are inline at turn start; stale-map corrections are also sent. Every reminder carries the current map and lets the model decide — it never compresses on the model\'s behalf. Off disables these proactive reminders (including stale-map corrections); compression itself is unaffected. Request-failure overflow notices are diagnostics and still appear regardless of this switch.',
       },
       {
         group: '提醒', groupEn: 'Reminders', label: '增长提醒阈值', labelEn: 'Growth reminder threshold', path: ['notice', 'growthTokens'], kind: 'number', step: 1000, min: 0,
@@ -197,13 +212,18 @@ This plugin needs DSH base components (tool registry, system-prompt assembly, se
       },
       {
         group: '提醒', groupEn: 'Reminders', label: '子代理也参与', labelEn: 'Include subagents', path: ['notice', 'notifySubagents'], kind: 'boolean',
-        detail: '开（默认）：子代理在每轮开头收到一次内联提醒（到线时当步提醒），不会被另开一轮叫醒。它也会碰到已压缩的表层，没有轮次标记就看不出「这块盖住了哪几轮」，压过的信息在它眼里等于丢了。关：子代理不提醒、不写轮次标记、不报红字，同时松开子代理的压缩轮首闸门（它仍可自行压缩）。',
-        detailEn: 'On (default): a subagent is reminded inline at the start of each turn (line crossings are immediate) and is never woken as a separate turn. It also sees compressed surfaces; without turn markers it cannot tell which turns a block covers. Off: no reminders, no turn markers, no red errors for subagents, and the subagent compress start-of-turn gate is released (it can still compress on its own).',
+        detail: '开（默认）：子代理在每轮开头收到一次内联提醒（到线时当步提醒），不会被另开一轮叫醒。它也会碰到已压缩的表层，没有轮次标记就看不出「这块盖住了哪几轮」，压过的信息在它眼里等于丢了。关：子代理不提醒、不写轮次标记、不报红字，同时松开子代理的压缩轮首闸门（它仍可自行压缩）。请求失败时的超窗提示属于故障诊断，仍会显示，不受这个选项影响。',
+        detailEn: 'On (default): a subagent is reminded inline at the start of each turn (line crossings are immediate) and is never woken as a separate turn. It also sees compressed surfaces; without turn markers it cannot tell which turns a block covers. Off: no reminders, no turn markers, no red errors for subagents, and the subagent compress start-of-turn gate is released (it can still compress on its own). Request-failure overflow notices are diagnostics and still appear regardless of this option.',
       },
       {
         group: '提醒', groupEn: 'Reminders', label: '提醒触发占比', labelEn: 'Reminder trigger share', path: ['triggerPct'], kind: 'number', step: 0.01, min: 0.1, max: 0.99,
-        detail: '那条线画在哪。0.75 表示用到「实际输入上限」的 75% 开始提醒。实际输入上限 = 上下文窗口 − 输出预留，不是裸窗口大小。只在越过这条线时提醒一次，停在线上不会每轮重复催；掉到线下（比如压完之后）再越线才会再提醒一次。',
-        detailEn: 'Where the line is drawn. 0.75 means start reminding at 75% of the actual input limit. Actual input limit = context window − output reserve, not the raw window size. It reminds once when crossing the line; staying above it does not nag every turn; dropping below (e.g. after compaction) and crossing again reminds once more.',
+        detail: '那条线画在哪。0.75 表示用到「实际输入上限」的 75% 开始提醒。实际输入上限 = 上下文窗口 − 输出预留，不是裸窗口大小。越过这条线时在当步内联提醒一次；之后按「到线后重复提醒步长」再提醒，掉到线下（比如压完之后）才复位。',
+        detailEn: 'Where the line is drawn. 0.75 means start reminding at 75% of the actual input limit. Actual input limit = context window − output reserve, not the raw window size. It reminds inline once when crossing the line; afterwards it repeats by the "repeat reminder step after the line"; falling below the line (e.g. after compaction) resets it.',
+      },
+      {
+        group: '提醒', groupEn: 'Reminders', label: '到线后重复提醒步长（百分点）', labelEn: 'Repeat reminder step after the line (percentage points)', path: ['lineRepeatStepPct'], kind: 'number', step: 1, min: 0, max: 100,
+        detail: '首次越过提醒线仍提醒一次。之后按固定档位重复提醒：从提醒线起每这么多百分点一档（例如 75% 的提醒线、步长 5 时是 80%、85%、90%……），占用进入下一档才提醒，掉回线下复位；默认 5。0 = 关闭重复提醒（只保留首次越线提醒）。一步跨多档只发一条，下一次取当前位置之上的固定档（例如 79.9% 时下一次是 80%）。每次都是当步内联提醒并附最新完整地图，不另开压缩专用轮；提醒总开关关闭时这一路也关闭。',
+        detailEn: 'The first crossing of the reminder line still reminds once. After that, repeat reminders use fixed bands anchored at the reminder line: one band per this many percentage points (for example, with a 75% line and step 5, the bands are 80%, 85%, 90%…). Usage is reminded when it enters a new band, until it falls below the line and resets; default 5. 0 disables repeat reminders (only the first crossing remains). A jump across several bands produces one reminder, and the next fixed band above the current usage is used (for example, after 79.9% the next band is 80%). Every reminder is inline in the current step with the latest full map, never a separate compaction-only turn; this path is also off when the master reminder switch is off.',
       },
       {
         group: '行为', groupEn: 'Behavior', label: '原文区留住最后几轮', labelEn: 'Raw turns kept', path: ['keepTurns'], kind: 'number', step: 1, min: 1, max: 50, integer: true,

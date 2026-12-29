@@ -9,11 +9,16 @@
           l1: 0.10
           l2: 0.06
           l3: 0.03
+        minCompressPct:
+          l1: 45
+          l2: 45
+          l3: 45
         segment:
           l1: 5000
           l2: 2000
           l3: 5000
         triggerPct: 0.75
+        lineRepeatStepPct: 5
         keepTurns: 2
         notice:
           enabled: true

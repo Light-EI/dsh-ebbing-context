@@ -26,7 +26,7 @@
 
 import { apply, RECEIPT_CONTINUE_LINE, RECEIPT_STOP_LINE } from '../index.js'
 import { runCompress } from '../lib/compress.js'
-import { parseHeader, readZones, openCompaction } from '../lib/blocks.js'
+import { minCompressState, parseHeader, readZones, openCompaction } from '../lib/blocks.js'
 import { issue } from '../lib/license.js'
 import { DEFAULTS } from '../lib/config.js'
 import { messageTokens } from '../lib/tokens.js'
@@ -258,6 +258,21 @@ function blocksPlusRaw() {
   s.seed.turnStart(3)
   s.seed.node('user/message', userText(W(200)))
   s.seed.node('assistant/message', { message: asstText(W(200)) })
+  return s
+}
+
+// 布局C：L2 两块 + L1 两块 + 当前轮（没有可压原文）。
+// 用来单独验最小可压占比：L2 够压、L1 低于门槛时不要求一起压 L1。
+function mixedBlocks() {
+  const s = fakeSession()
+  s.seed.turnStart(1)
+  s.seed.node('system/message', sysText('你是助手。'))
+  s.seed.node('user/message', checkpointBlock('〔L2｜T1–T2｜ev 3–4〕L2 第一块', W(600, '摘'), 'ic-mix-l2-1'))
+  s.seed.node('user/message', checkpointBlock('〔L2｜T3–T4｜ev 5–6〕L2 第二块', W(200, '摘'), 'ic-mix-l2-2'))
+  s.seed.node('user/message', checkpointBlock('〔L1｜T5–T6｜ev 7–8〕L1 第一块', W(300, '摘'), 'ic-mix-l1-1'))
+  s.seed.node('user/message', checkpointBlock('〔L1｜T7–T8｜ev 9–10〕L1 第二块', W(300, '摘'), 'ic-mix-l1-2'))
+  s.seed.turnStart(9)
+  s.seed.node('user/message', userText('当前轮'))
   return s
 }
 
@@ -1601,6 +1616,205 @@ await runCase('用例29 compress 工具 wrapper 的运行时 keepTurns', case29)
 await runCase('用例27 l0 最后一轮的建议', case27)
 await runCase('用例28 keepTurns 运行时值进入 compress 区间校验', case28)
 await runCase('用例10 许可证闸门负例', case10)
+
+// 用例36：最小可压占比是硬门槛（低于时不能直接压该层）；同一门槛也参与级联——
+// L1 低于门槛时不算“还能压”，L2 可以单独压；门槛关掉后 L2 又会被级联要求带上 L1。
+async function case36() {
+  const gateUnder = { usage: { ratio: 0.2, used: 2000, budget: 10000 }, window: 10000 }
+  const session = mixedBlocks()
+  const agent = agentFor('e2e-agent-36a')
+  const ctx = fakeCtx(session)
+  const logger = makeLogger()
+  issueLicense(ctx, session, agent, logger.fn)
+  const zones = readZones(ctx, session, agent, logger.fn)
+  const l1State = minCompressState(zones, 'l1', config, gateUnder.usage, gateUnder.window)
+  const l2State = minCompressState(zones, 'l2', config, gateUnder.usage, gateUnder.window)
+  check('36a · 夹具里 L1 低于门槛、L2 达到门槛',
+    l1State.blocked === true && l2State.blocked === false, show({ l1: l1State, l2: l2State }))
+  const alone = await runCompress(
+    ctx, agent, { l2: { title: '只压 L2', summary: W(80, '压'), to: '1' } }, config, logger.fn, gateUnder,
+  )
+  check('36b · L1 低于门槛不算“还能压”时，L2 可单独压', !!(alone && alone.ok), show(alone && alone.reason))
+
+  const session2 = mixedBlocks()
+  const agent2 = agentFor('e2e-agent-36b')
+  const ctx2 = fakeCtx(session2)
+  issueLicense(ctx2, session2, agent2, logger.fn)
+  const before = session2.appends.length
+  const denied = await runCompress(
+    ctx2, agent2, { l1: { title: '压 L1', summary: W(80, '压'), to: '1' } }, config, logger.fn, gateUnder,
+  )
+  check('36c · 明确请求低于门槛的 L1 被拒，且不写任何事件',
+    denied && denied.ok === false && /低于最小可压占比/.test(String(denied.reason)) && session2.appends.length === before,
+    show({ reason: denied && denied.reason, appends: session2.appends.length - before }))
+
+  const session3 = mixedBlocks()
+  const agent3 = agentFor('e2e-agent-36c')
+  const ctx3 = fakeCtx(session3)
+  issueLicense(ctx3, session3, agent3, logger.fn)
+  const controlled = await runCompress(
+    ctx3, agent3, { l2: { title: '对照', summary: W(80, '压'), to: '1' } },
+    { ...config, minCompressPct: { l1: 0, l2: 0, l3: 0 } }, logger.fn, gateUnder,
+  )
+  check('36d · 对照：关掉门槛后同一调用因缺 L1 被级联拒绝',
+    controlled && controlled.ok === false && /必须同时压/.test(String(controlled.reason)) && /l1/.test(String(controlled.reason)),
+    show(controlled && controlled.reason))
+
+  const session4 = mixedBlocks()
+  const agent4 = agentFor('e2e-agent-36e')
+  const ctx4 = fakeCtx(session4)
+  issueLicense(ctx4, session4, agent4, logger.fn)
+  const decimalDenied = await runCompress(
+    ctx4, agent4, { l1: { title: '压 L1', summary: W(80, '压'), to: '1' } },
+    { ...config, minCompressPct: { l1: 45.55, l2: 0, l3: 0 } }, logger.fn, gateUnder,
+  )
+  check('36e · 门槛拒因使用配置原值，与地图同口径（不四舍五入成 45.6）',
+    decimalDenied && decimalDenied.ok === false
+      && /低于最小可压占比 45\.55%/.test(String(decimalDenied.reason))
+      && !/45\.6/.test(String(decimalDenied.reason)),
+    show(decimalDenied && decimalDenied.reason))
+}
+await runCase('用例36 最小可压占比与级联', case36)
+
+// 用例37：原文层 L0 不受最小可压占比门槛影响。
+async function case37() {
+  const session = rawTwoTurns(400)
+  const agent = agentFor('e2e-agent-37')
+  const ctx = fakeCtx(session)
+  const logger = makeLogger()
+  issueLicense(ctx, session, agent, logger.fn)
+  const gate = { usage: { ratio: 0.2, used: 2000, budget: 10000 }, window: 10000 }
+  const cfg = { ...config, minCompressPct: { l1: 100, l2: 100, l3: 100 } }
+  const result = await runCompress(
+    ctx, agent, { l0: { title: '原文', summary: W(120, '压'), to: 'T1' } }, cfg, logger.fn, gate,
+  )
+  check('37a · 阈值全设 100 时 l0 仍可压（L0 不受门槛影响）', !!(result && result.ok), show(result && result.reason))
+}
+await runCase('用例37 最小可压占比不影响 L0', case37)
+
+// 用例38：pruneFirst 不能先于最小可压占比的门槛检查；会被门槛拒绝的调用
+// 不得先调用宿主工具结果剪枝，改过上下文再返回拒绝。通过门槛后仍照常剪。
+async function case38() {
+  const gateUnder = { usage: { ratio: 0.2, used: 2000, budget: 10000 }, window: 10000 }
+  const args = { l1: { title: '压 L1', summary: W(80, '压'), to: '1' } }
+
+  const session = mixedBlocks()
+  const agent = agentFor('e2e-agent-38a')
+  const ctx = fakeCtx(session)
+  const logger = makeLogger()
+  issueLicense(ctx, session, agent, logger.fn)
+  const pruneCalls = []
+  const pruner = {
+    pruneSession: (s) => {
+      pruneCalls.push(s)
+      return { pruned: [], charsRemoved: 0 }
+    },
+  }
+  const baseGet = ctx.get.bind(ctx)
+  ctx.get = (name) => (name === 'toolResultPruner' ? pruner : baseGet(name))
+  const before = session.appends.length
+  const denied = await runCompress(ctx, agent, args, config, logger.fn, gateUnder)
+  check('38a · 门槛拒绝发生时，pruneSession 一次都没被调用',
+    denied && denied.ok === false && /低于最小可压占比/.test(String(denied.reason)) && pruneCalls.length === 0,
+    show({ reason: denied && denied.reason, pruneCalls: pruneCalls.length }))
+  check('38b · 门槛拒绝不写任何事件', session.appends.length === before,
+    show(session.appends.length - before))
+
+  const session2 = mixedBlocks()
+  const agent2 = agentFor('e2e-agent-38b')
+  const ctx2 = fakeCtx(session2)
+  issueLicense(ctx2, session2, agent2, logger.fn)
+  const pruneCalls2 = []
+  const pruner2 = {
+    pruneSession: (s) => {
+      pruneCalls2.push(s)
+      return { pruned: [], charsRemoved: 0 }
+    },
+  }
+  const baseGet2 = ctx2.get.bind(ctx2)
+  ctx2.get = (name) => (name === 'toolResultPruner' ? pruner2 : baseGet2(name))
+  const allowed = await runCompress(
+    ctx2, agent2,
+    {
+      l1: { title: '压 L1', summary: W(80, '压'), to: '1' },
+      l2: { title: '压 L2', summary: W(80, '压'), to: '1' },
+    },
+    { ...config, minCompressPct: { l1: 0, l2: 0, l3: 0 } }, logger.fn, gateUnder,
+  )
+  check('38c · 通过门槛后仍只剪一次并正常压缩',
+    allowed && allowed.ok === true && pruneCalls2.length === 1,
+    show({ ok: allowed && allowed.ok, reason: allowed && allowed.reason, pruneCalls: pruneCalls2.length }))
+}
+await runCase('用例38 门槛拒绝不先剪工具结果', case38)
+
+// 用例39：剪前门槛预检不能遮住更准确的结构性拒因。退化表层（ambiguous）和空层
+// 请求都应在剪后路径由 ambiguous / buildOp 说话，而不是先报“本层低于门槛”。
+async function case39() {
+  const gateUnder = { usage: { ratio: 0.2, used: 2000, budget: 10000 }, window: 10000 }
+  const logger = makeLogger()
+
+  const emptySession = rawTwoTurns(400)
+  const emptyAgent = agentFor('e2e-agent-39a')
+  const emptyCtx = fakeCtx(emptySession)
+  issueLicense(emptyCtx, emptySession, emptyAgent, logger.fn)
+  const empty = await runCompress(
+    emptyCtx, emptyAgent, { l1: { title: '空层', summary: W(80, '压'), to: '1' } },
+    config, logger.fn, gateUnder,
+  )
+  check('39a · 空层请求保留 buildOp 的准确拒因，不被门槛预检遮住',
+    empty && empty.ok === false
+      && /l1 区(?:是空的|现在只有 0 块)/.test(String(empty.reason))
+      && !/低于最小可压占比/.test(String(empty.reason)),
+    show(empty && empty.reason))
+
+  const ambSession = fakeSession()
+  ambSession.seed.turnStart(1)
+  ambSession.seed.node('system/message', sysText('你是助手。'))
+  ambSession.seed.node('user/message', checkpointBlock('〔L1｜T1–T1｜ev 3–3〕L1 第一块', W(300, '摘'), 'ic-amb-1'))
+  ambSession.seed.node('system/message', { role: 'system', content: [] })
+  ambSession.seed.node('user/message', checkpointBlock('〔L1｜T2–T2｜ev 5–5〕L1 第二块', W(300, '摘'), 'ic-amb-2'))
+  ambSession.deriveEventMessage = () => { throw new Error('模拟宿主逐节点投影不可用') }
+  const ambAgent = agentFor('e2e-agent-39b')
+  const ambCtx = fakeCtx(ambSession)
+  issueLicense(ambCtx, ambSession, ambAgent, logger.fn)
+  const ambiguous = await runCompress(
+    ambCtx, ambAgent, { l1: { title: '退化表层', summary: W(80, '压'), to: '1' } },
+    config, logger.fn, gateUnder,
+  )
+  check('39b · 退化表层（ambiguous）保留准确拒因，不被门槛预检遮住',
+    ambiguous && ambiguous.ok === false
+      && /这一版不敢压：表层里有空步骤/.test(String(ambiguous.reason))
+      && !/低于最小可压占比/.test(String(ambiguous.reason)),
+    show(ambiguous && ambiguous.reason))
+}
+await runCase('用例39 剪前预检保留退化表层与空层的准确拒因', case39)
+
+// 用例40：非空层请求了结构上不合法的 to（越界 / 最后一块）时，仍先给 buildOp 的
+// 准确拒因，不能被后面的门槛预检抢先（回归修复 四轮 Nit 2）。
+async function case40() {
+  const gateUnder = { usage: { ratio: 0.2, used: 2000, budget: 10000 }, window: 10000 }
+  const logger = makeLogger()
+  const cases = [
+    ['40a', 'e2e-agent-40a', 'to 越界', '3', /取不到第 3 块/],
+    ['40b', 'e2e-agent-40b', '最后一块', '2', /最后一块不能压，最多写到 1/],
+  ]
+  for (const [id, agentId, label, to, pattern] of cases) {
+    const session = mixedBlocks()
+    const agent = agentFor(agentId)
+    const ctx = fakeCtx(session)
+    issueLicense(ctx, session, agent, logger.fn)
+    const denied = await runCompress(
+      ctx, agent, { l1: { title: '结构错', summary: W(80, '压'), to } },
+      config, logger.fn, gateUnder,
+    )
+    check(`${id} · ${label}先报区间拒因，不被门槛预检遮住`,
+      denied && denied.ok === false
+        && pattern.test(String(denied.reason))
+        && !/低于最小可压占比/.test(String(denied.reason)),
+      show(denied && denied.reason))
+  }
+}
+await runCase('用例40 结构性区间拒因优先于门槛', case40)
 
 console.log('\n—— 用例小结 ——')
 for (const c of caseVerdicts) {
