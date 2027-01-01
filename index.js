@@ -28,6 +28,7 @@ import { userMessage } from './lib/messages.js'
 import { rememberFold, forgetFold, foldCallRecordEx, callNodeOf, FOLD_KIND } from './lib/callfold.js'
 import { makeLogger, logStatus } from './lib/log.js'
 import { createModeGate, hostMissing, modeReasonText } from './lib/mode.js'
+import { createPtcHybrid } from './lib/ptc-hybrid.js'
 import { createPresetSync } from './lib/preset-sync.js'
 import { createPresetScheduler } from './lib/preset-scheduler.js'
 import { lastStateFailure, lastStateFallback, readGrowth, writeGrowth } from './lib/state.js'
@@ -40,6 +41,8 @@ const presetScheduler = createPresetScheduler({
 })
 // 模块级世代：同一模块实例内重新 apply 时，旧 controller 的退避还原必须失效。
 let presetSyncGeneration = 0
+const PRESET_SYNC_NS = 'dsh-ebbing-context'
+const PRESET_SYNC_LOCK_ABORT = Symbol('ebbing-context: preset sync lock abort')
 
 export const name = NAME
 // 宿主会按这份表决定"服务没就绪就不加载插件"。`sessionProjections` 只是性能退路
@@ -80,6 +83,8 @@ try {
       l2: V(Schema.number().min(0).max(100).default(DEFAULTS.minCompressPct.l2)),
       l3: V(Schema.number().min(0).max(100).default(DEFAULTS.minCompressPct.l3)),
     }).default(DEFAULTS.minCompressPct),
+    // 默认开启：仅当本插件自估总占用达到实际输入上限 100% 时，显式压缩前才剪本次
+    // 要压区间里的旧工具结果。旧 pruneFirst:false 仍可用来关闭这条主动剪枝。
     pruneFirst: V(Schema.boolean().default(DEFAULTS.pruneFirst)),
     foldCallRecord: V(Schema.boolean().default(DEFAULTS.foldCallRecord)),
     notice: Schema.object({
@@ -212,6 +217,8 @@ export function receiptLines(results, extras = {}) {
   lines.push(...describeResults(results))
   if (extras.prunedChars > 0) {
     lines.push(`顺带把超大的工具结果剪短了 ${extras.prunedChars} 个字符（原文仍在日志里，可查回）。`)
+  } else if (extras.pruneUncertain === true) {
+    lines.push('剪枝中途失败，可能已有旧工具结果被剪短（原文仍在日志里，可查回）。')
   }
   const swallowed = Array.isArray(extras.swallowed) ? extras.swallowed : []
   if (swallowed.length) {
@@ -240,7 +247,11 @@ export function apply(ctx, rawConfig = {}) {
   // 可选预设同步：默认关闭。configEditor 是 profile 层服务，晚到也要能接上；
   // 缺了就不写任何配置，插件其它功能照常工作。
   let presetSync = null
+  let presetSyncEditor = null
   let presetSyncUnavailableLogged = false
+  let presetSyncActionEpoch = 0
+  let presetSyncStopped = false
+  let presetSyncMissingTimer = null
   // 关键：edit()/restore() 不能在宿主的配置事务里直接跑。interval 在模块首次
   // import 时创建（启动路径事务外），schedule() 只置 pending；真正写由 interval
   // 回调执行。这里只把 logger 接到本次 apply 的 logger 上。
@@ -248,18 +259,165 @@ export function apply(ctx, rawConfig = {}) {
   // 停用超过宽限期后再次启用：取消遗留的停表定时器并复用/重开。
   presetScheduler.reopen()
   const presetRetryDelays = [1000, 3000, 10000]
-  const runPresetAction = async (attempt = 0) => {
-    if (!presetSync) return
-    const result = config.presetSync ? await presetSync.sync() : await presetSync.restore()
+  const PRESET_SYNC_EDITOR_GRACE_MS = 5000
+  const presetSyncSettings = () => (typeof ctx.get === 'function' ? ctx.get('settings') : undefined)
+  // 只把 describe() 的 revision 当作“可携带的宿主防并发证据”；拿不到就不拿它猜。
+  const readPresetSyncRevision = (settings) => {
+    if (!settings || typeof settings.describe !== 'function') return undefined
+    try {
+      const rows = settings.describe()
+      if (!Array.isArray(rows)) return undefined
+      const row = rows.find((item) => item && (item.ns === PRESET_SYNC_NS || item.id === PRESET_SYNC_NS))
+      return row && Number.isFinite(row.revision) ? row.revision : undefined
+    } catch {
+      return undefined
+    }
+  }
+  const clearPresetSyncMissingTimer = () => {
+    if (presetSyncMissingTimer) {
+      clearTimeout(presetSyncMissingTimer)
+      presetSyncMissingTimer = null
+    }
+  }
+  // 一次动作绑定 controller、宿主服务、代次与创建时的 revision；入队后才发生的新动作
+  // 或旧作用域清理都会让旧动作失效，不能再拿实时配置冒充“仍是原操作”。
+  const isPresetActionCurrent = (action) => {
+    if (!action || presetSyncStopped) return false
+    if (action.epoch !== presetSyncActionEpoch) return false
+    if (action.generation !== presetSyncGeneration) return false
+    if (action.controller) {
+      if (action.controller !== presetSync) return false
+      return !(typeof action.controller.isCurrent === 'function' && !action.controller.isCurrent())
+    }
+    return action.unavailable === true && !presetSync
+  }
+  const isSettingsConflict = (error) => Boolean(error
+    && (error.code === 'SETTINGS_CONFLICT' || error.name === 'SettingsConflictError'))
+  const writePresetSyncOff = async (action) => {
+    if (!isPresetActionCurrent(action)) return { ok: false, stale: true, error: 'presetSync action superseded' }
+    if (!config.presetSync) return { ok: false, stale: true, error: 'presetSync already off' }
+    const settings = action.settings
+    const revision = action.revision
+    const ops = [{ op: 'set', path: ['presetSync'], value: false }]
+    // 宿主写口支持 expectedRevision 时必须携带动作创建时的 revision。撤销冲突或任何
+    // 写口错误都不再降级为无 revision 的 edit；否则旧失败动作会覆盖用户的新意图。
+    if (settings && typeof settings.mutate === 'function' && Number.isFinite(revision)) {
+      try {
+        const result = await settings.mutate(PRESET_SYNC_NS, ops, revision)
+        if (result !== false) return { ok: true }
+        return { ok: false, error: 'settings.mutate returned false' }
+      } catch (error) {
+        return {
+          ok: false,
+          stale: isSettingsConflict(error),
+          error: String((error && error.message) || error),
+        }
+      }
+    }
+    if (settings && typeof settings.mutate !== 'function'
+      && typeof settings.update === 'function' && Number.isFinite(revision)) {
+      try {
+        const result = await settings.update(PRESET_SYNC_NS, { presetSync: false }, revision)
+        if (result !== false) return { ok: true }
+        return { ok: false, error: 'settings.update returned false' }
+      } catch (error) {
+        return {
+          ok: false,
+          stale: isSettingsConflict(error),
+          error: String((error && error.message) || error),
+        }
+      }
+    }
+    // 老宿主没有 settings（或没有可用 revision）时，退回 configEditor 改本插件自己的
+    // profile 行：只认明确的行 id，而且必须在编辑锁内再次确认动作/所有权/当前值。
+    const editor = action.editor || presetSyncEditor
+    if (editor && typeof editor.entries === 'function' && typeof editor.edit === 'function') {
+      try {
+        const entries = editor.entries()
+        const own = Array.isArray(entries)
+          ? entries.find((entry) => entry && entry.options && entry.options.id === PRESET_SYNC_NS)
+          : undefined
+        if (own) {
+          let wrote = false
+          let skipped = false
+          await editor.edit(own, (current) => {
+            wrote = false
+            if (!isPresetActionCurrent(action) || !config.presetSync) {
+              skipped = true
+              const abort = new Error('presetSync action superseded')
+              abort[PRESET_SYNC_LOCK_ABORT] = true
+              throw abort
+            }
+            if (!current || current.presetSync !== true) {
+              skipped = true
+              const abort = new Error('presetSync already off in locked configuration')
+              abort[PRESET_SYNC_LOCK_ABORT] = true
+              throw abort
+            }
+            wrote = true
+            return { ...current, presetSync: false }
+          })
+          if (wrote) return { ok: true }
+          if (skipped) return { ok: false, stale: true, error: 'presetSync action superseded' }
+        }
+      } catch (error) {
+        if (error && error[PRESET_SYNC_LOCK_ABORT] === true) {
+          return { ok: false, stale: true, error: 'presetSync action superseded' }
+        }
+        return {
+          ok: false,
+          stale: isSettingsConflict(error),
+          error: String((error && error.message) || error),
+        }
+      }
+    }
+    if (settings && (typeof settings.mutate === 'function' || typeof settings.update === 'function')) {
+      return { ok: false, error: 'settings revision unavailable' }
+    }
+    return { ok: false, error: 'no config write port' }
+  }
+  const abandonPresetSync = async (result, action) => {
+    if (!action || !action.enabled) return
+    if (!isPresetActionCurrent(action) || !config.presetSync) return
+    const reason = result && result.reason
+      ? result.reason
+      : (result && result.retry ? 'retries-exhausted' : 'unverified')
+    log('preset-sync-enable-failed', { reason, attempts: result && result.retry ? 'exhausted' : 1 })
+    if (!isPresetActionCurrent(action) || !config.presetSync) return
+    const reverted = await writePresetSyncOff(action)
+    if (reverted.ok) {
+      log('preset-sync-enable-reverted', { reason })
+    } else {
+      log('preset-sync-enable-revert-failed', {
+        reason,
+        error: reverted.error,
+        ...(reverted.stale ? { stale: true } : {}),
+      })
+    }
+  }
+  const runPresetAction = async (attempt = 0, action = null) => {
+    if (action && action.epoch === presetSyncActionEpoch && action.controller === presetSync
+      && action.controller && typeof action.controller.isCurrent === 'function' && !action.controller.isCurrent()) {
+      log('preset-sync-superseded', { phase: 'preset-action' })
+      return
+    }
+    if (!action || !isPresetActionCurrent(action) || !action.controller) return
+    const result = action.enabled
+      ? await action.controller.sync()
+      : await action.controller.restore()
+    if (!isPresetActionCurrent(action)) return
     if (result && result.retry) {
       if (attempt >= presetRetryDelays.length) {
         log('preset-sync-give-up', { attempts: attempt + 1 })
+        if (action.enabled) await abandonPresetSync(result, action)
         return
       }
       const timer = setTimeout(() => {
-        presetScheduler.schedule(() => runPresetAction(attempt + 1))
+        presetScheduler.schedule(() => runPresetAction(attempt + 1, action))
       }, presetRetryDelays[attempt])
       if (timer && typeof timer.unref === 'function') timer.unref()
+    } else if (action.enabled && result && result.failed && !result.superseded) {
+      await abandonPresetSync(result, action)
     }
   }
   const runUnloadRestore = async (controller, attempt = 0, generation = 0) => {
@@ -269,9 +427,17 @@ export function apply(ctx, rawConfig = {}) {
       log('preset-sync-restore-superseded', { generation })
       return
     }
+    if (typeof controller.isCurrent === 'function' && !controller.isCurrent()) {
+      log('preset-sync-restore-superseded', { generation, reason: 'controller-superseded' })
+      return
+    }
     const result = await controller.restore()
     if (generation !== presetSyncGeneration) {
       log('preset-sync-restore-superseded', { generation })
+      return
+    }
+    if (typeof controller.isCurrent === 'function' && !controller.isCurrent()) {
+      log('preset-sync-restore-superseded', { generation, reason: 'controller-superseded' })
       return
     }
     if (result && result.retry) {
@@ -285,10 +451,47 @@ export function apply(ctx, rawConfig = {}) {
       if (timer && typeof timer.unref === 'function') timer.unref()
     }
   }
-  const requestPresetAction = () => presetScheduler.schedule(() => runPresetAction(0))
+  const requestPresetAction = () => {
+    const settings = presetSyncSettings()
+    const action = {
+      epoch: ++presetSyncActionEpoch,
+      controller: presetSync,
+      generation: presetSyncGeneration,
+      editor: presetSyncEditor,
+      settings,
+      revision: readPresetSyncRevision(settings),
+      enabled: config.presetSync === true,
+      unavailable: false,
+    }
+    clearPresetSyncMissingTimer()
+    if (action.controller) {
+      presetScheduler.schedule(() => runPresetAction(0, action))
+      return
+    }
+    // 服务不可能被“等待”成成功：给 configEditor 一个晚到宽限期；仍缺席时明确记
+    // 不可用，并按失败路径尝试写回（有没有写口另记 reverted / revert-failed）。
+    if (action.enabled && typeof setTimeout === 'function') {
+      action.unavailable = true
+      presetSyncMissingTimer = setTimeout(() => {
+        presetSyncMissingTimer = null
+        if (!isPresetActionCurrent(action) || presetSync || !config.presetSync) return
+        if (!presetSyncUnavailableLogged) {
+          presetSyncUnavailableLogged = true
+          log('preset-sync-unavailable', { reason: 'configEditor missing' })
+        }
+        void abandonPresetSync({ reason: 'editor-missing' }, action)
+      }, PRESET_SYNC_EDITOR_GRACE_MS)
+      if (presetSyncMissingTimer && typeof presetSyncMissingTimer.unref === 'function') presetSyncMissingTimer.unref()
+    }
+  }
   // close() 只启动宽限期，不立刻清 interval；Cordis 的父子 fiber cleanup 不在
   // 同一个微任务里，子 fiber 的“排队还原”可以晚于这里进来。
   ctx.effect(() => () => presetScheduler.close())
+  ctx.effect(() => () => {
+    presetSyncStopped = true
+    presetSyncActionEpoch += 1
+    clearPresetSyncMissingTimer()
+  }, 'ebbing-context: preset action stop')
   // 老测试桩/极小装配可能没有 ctx.inject；真实宿主必有。缺了只跳过可选项。
   if (typeof ctx.inject === 'function') {
     ctx.inject(['configEditor'], (scope) => {
@@ -304,14 +507,17 @@ export function apply(ctx, rawConfig = {}) {
         editor: scope.configEditor,
         log,
         home: profileContext && typeof profileContext.home === 'string' ? profileContext.home : undefined,
+        runtimeVersion: profileContext && typeof profileContext.runtimeVersion === 'string' ? profileContext.runtimeVersion : undefined,
       })
       const generation = ++presetSyncGeneration
       presetSync = controller
+      presetSyncEditor = scope.configEditor
       presetSyncUnavailableLogged = false
       scope.effect(() => {
         requestPresetAction()
         return () => {
           if (presetSync === controller) presetSync = null
+          if (presetSyncEditor === scope.configEditor) presetSyncEditor = null
           // 停用/卸载时仍要尝试还原；这里只排队，不碰 configEditor 事务，
           // 并复用与同步相同的 1s/3s/10s 退避。
           presetScheduler.schedule(() => runUnloadRestore(controller, 0, generation))
@@ -321,22 +527,15 @@ export function apply(ctx, rawConfig = {}) {
       requestPresetAction()
     })
   }
-  // inject 的回调在服务缺失时根本不会执行；等过一个启动窗口再记，避免 configEditor
-  // 只是晚到时留下一条假的“missing”日志。
-  if (config.presetSync && typeof setTimeout === 'function') {
-    const probeTimer = setTimeout(() => {
-      if (presetSync || presetSyncUnavailableLogged) return
-      if (typeof ctx.get === 'function' && !ctx.get('configEditor')) {
-        presetSyncUnavailableLogged = true
-        log('preset-sync-unavailable', { reason: 'configEditor missing' })
-      }
-    }, 5000)
-    if (probeTimer && typeof probeTimer.unref === 'function') probeTimer.unref()
-    ctx.effect(() => () => { clearTimeout(probeTimer) })
-  }
+  // inject 的回调在服务缺失时根本不会执行。先进入同一套动作等待窗口：configEditor
+  // 在宽限期内到达会替换本次动作；仍缺席则走上面的 editor-missing 失败路径。
+  if (config.presetSync && !presetSync) requestPresetAction()
   // 模型零痕迹闸门：不支持会话的判定、缓存、when/restrict 分支都在 lib/mode.js。
   // 必须在 rebuild() 之前创建，工具注册才能拿到 when；prompt section 也读它。
-  const modeGate = createModeGate({ ctx, config, log })
+  // PTC 直接注入需要真实的 compress/context_map 定义，rebuild() 时同步给 root state。
+  let toolDefs = []
+  const ptcHybrid = createPtcHybrid({ ctx, log, getTools: () => toolDefs })
+  const modeGate = createModeGate({ ctx, config, log, ptcHybrid })
   // Host 组合的空转观测：agentLoop/llm 不在 inject 里（否则缺了连诊断命令都
   // 注册不了），但缺了 EC 永远等不到会话。只记一条日志 + /context-status 可见，
   // 不改闸门、不阻断加载。
@@ -363,8 +562,12 @@ export function apply(ctx, rawConfig = {}) {
   // 进程内状态只在会话活着时有意义：会话销毁就清掉，避免这两个表随会话数单调增长。
   // 会话销毁时把许可证也清掉
   ctx.on('agent/disposed', (payload) => {
-    const id = payload && payload.agent ? payload.agent.id : null
+    const disposedAgent = payload && payload.agent
+    const id = disposedAgent ? disposedAgent.id : null
     if (!id) return
+    // 同 id 的新完整对象已接管时，旧对象的迟到销毁不得清掉新会话的
+    // 按 id 状态（尤其是 PTC 直接注入与 restriction）。
+    if (disposedAgent && modeGate.isOtherAgent(disposedAgent)) return
     reminded.delete(id)
     pendingByAgent.delete(id)
     overflowSaid.delete(id)
@@ -373,7 +576,7 @@ export function apply(ctx, rawConfig = {}) {
     // 会一直留一条 agentId → 步戳（回归修复）。
     stepStamps.delete(id)
     currentSteps.delete(id)
-    modeGate.forget(id)
+    modeGate.forget(disposedAgent || id)
     // beginUsageStep 在 session.id 与 agentId 不同时还会记第二个键（readUsage 手上只有 session）：
     // 那个键也要跟着回收，否则每注销一个代理就残留一个短字符串（回归修复）。
     const goneSession = ctx.sessions.get(id)
@@ -389,8 +592,12 @@ export function apply(ctx, rawConfig = {}) {
     for (const dispose of rebuilders.splice(0)) { try { dispose() } catch (e) { /* 单个失败不影响其他的重建 */ } }
     modeGate.refreshPrompt()
     const toolOptions = modeGate.toolOptions()
-    rebuilders.push(ctx.effect(() => ctx.tools.register(contextMapTool(ctx, config, reminded, modeGate), toolOptions)))
-    rebuilders.push(ctx.effect(() => ctx.tools.register(compressTool(ctx, config, log, foldQueues, reminded, modeGate), toolOptions)))
+    const mapTool = contextMapTool(ctx, config, reminded, modeGate)
+    const compressToolDef = compressTool(ctx, config, log, foldQueues, reminded, modeGate)
+    toolDefs = [mapTool, compressToolDef]
+    rebuilders.push(ctx.effect(() => ctx.tools.register(mapTool, toolOptions)))
+    rebuilders.push(ctx.effect(() => ctx.tools.register(compressToolDef, toolOptions)))
+    ptcHybrid.toolsChanged()
     const prompt = ctx.get('systemPrompt')
     if (prompt) rebuilders.push(ctx.effect(() => prompt.section({
       name: 'ebbing-context',
@@ -409,7 +616,7 @@ export function apply(ctx, rawConfig = {}) {
   // 配置重载（profile 重组、插件开关、HMR）结束后再给 presetSync 一次机会；
   // 目标行晚到超过首轮重试、或上次 give-up 时，不必等下一次手动改配置。
   ctx.on('app-boot/config-reload', () => {
-    if (presetSync) requestPresetAction()
+    if (presetSync || config.presetSync) requestPresetAction()
   })
   ctx.on('loader/volatile-update', () => {
     // 宿主这个事件本来就按 fiber 过滤、只送达本插件的监听器（cordis-plugin-loader 的
@@ -421,7 +628,7 @@ export function apply(ctx, rawConfig = {}) {
     modeGate.invalidate()
     // presetSync 是活配置：打开后同步、关闭后还原，但写操作必须由
     // presetScheduler 在事务外执行；这里只排队。其它字段变化时动作也是幂等的。
-    if (presetSync) requestPresetAction()
+    if (presetSync || config.presetSync) requestPresetAction()
   })
 
   // /context-status：只读，给人看。插件出问题时先看它，而不是去翻日志文件。
@@ -439,7 +646,7 @@ export function apply(ctx, rawConfig = {}) {
           const blocked = modeGate.blocked(invocation.agent)
           if (blocked) {
             const why = blocked === 'session-query-missing'
-              ? (missingSessionQuery(ctx, config, invocation.agent) || '缺少会话读回工具。')
+              ? (missingSessionQuery(ctx, config, invocation.agent, modeGate) || '缺少会话读回工具。')
               : modeReasonText(blocked)
             const sep = why.endsWith('。') ? '' : '。'
             return {
@@ -612,10 +819,8 @@ export function apply(ctx, rawConfig = {}) {
           if (typeof log === 'function') log('read-zones-after-fold-failed', { error: errText(error) })
         }
       }
-      // 这里不再顺手剪工具返回。宿主的剪枝是「压缩的前置步骤」（pressure 越过阈值
-      // 或 context-overflow 时才叫），我们与它同构：只在 compress 里剪一次。
-      // 想每步都剪的话会越权改写模型正在用的内容，而且剪掉的内容不一定取得回来
-      // （没装会话搜索时工具是停用的，剪枝却不受那道闸门约束）。
+      // 这里不碰工具返回。主动剪枝只在显式 compress 且自估占用达到实际输入上限
+      // 100% 时触发；宿主的压力剪枝与溢出恢复仍由宿主自行决定。
       // 上一轮以异常/取消收场时 turn-stopping 不会来，那条提醒的信号已经作废。
       // 它记录的是「那一刻」的读数，发出去就是过期信息——直接丢掉，让这一步重新判一次。
       dropStaleNotice(pendingByAgent, payload, log)
@@ -632,7 +837,7 @@ export function apply(ctx, rawConfig = {}) {
       // 必须先于 remindIfNeeded：到线轮内提醒要写在标记之后，否则会被轮次锚点算进
       // 上一轮（它就落在可压区间里，可能被 to=T{N-1} 一起压掉）。
       if (!quiet) ensureTurnMarker(ctx, reminded, payload, log)
-      if (!quiet && config.notice.enabled) remindIfNeeded(ctx, config, reminded, pendingBySignal, pendingByAgent, payload, log, stepZones)
+      if (!quiet && config.notice.enabled) remindIfNeeded(ctx, config, reminded, pendingBySignal, pendingByAgent, payload, log, stepZones, modeGate)
     } catch (error) {
       // 任何失败都只放弃本次动作，不打断这一轮：插件没有"值得让宿主报红"的错误——
       // 报红发生在用户消息被 claim 之后，等于吞掉用户的话。
@@ -665,7 +870,7 @@ export function apply(ctx, rawConfig = {}) {
       // 收尾时再检查一次：旧提醒若还在表层，补一句“地图过期”的校正，免得下一轮照旧轮号压。
       // 会话搜索被关时压缩工具本来停用，不补一句让模型去调用 unavailable 工具的校正。
       // 提醒总开关关掉时同样不补（correctStaleLineNotice 里也有同一道守卫）。
-      if (!stopAgent || !missingSessionQuery(ctx, config, stopAgent)) correctStaleLineNotice(ctx, config, reminded, payload, log)
+      if (!stopAgent || !missingSessionQuery(ctx, config, stopAgent, modeGate)) correctStaleLineNotice(ctx, config, reminded, payload, log)
       if (isSubagent(ctx, payload.agent) && !(config.notice && config.notice.notifySubagents)) {
         // 静默子代理也要清超窗计数：它同样会走请求失败事件记一笔，而收尾被这里早退，
         // 攒两次就变成"连着两轮超窗"、误停它的自动续作（回归修复）。
@@ -778,9 +983,8 @@ function foldQueueFor(queues, agentId) {
   return queue
 }
 
-// 剪枝只在 compress 里做（见 lib/compress.js 的 prepare 段）：宿主把 toolResultPruner
-// 当作压缩的前置步骤，我们也只在"要压了"的那一刻动表层，不越权改写模型正在用的内容。
-// 宿主保证幂等：剪过的内容一定低于阈值，再剪一次返回空表。
+// 显式压缩的主动剪枝在 compress 工具调用内按实时自估 100% 门槛处理；
+// 这里只保留工具调用记录的折叠队列，不改工具返回。
 
 // 导出仅供测试：这一层是胶水层，纯函数测不到它，而"用了外层作用域的变量却没接收成参数"
 // 这类错误只有真跑一次才会暴露（见 ee1fb7e）。plugin/test/prestep.test.mjs 直接调它。
@@ -900,7 +1104,7 @@ function fatalOutline(ctx, payload, zones, log) {
   }
 }
 
-function remindIfNeeded(ctx, config, state, bySignal, byAgent, payload, log, stepZones) {
+function remindIfNeeded(ctx, config, state, bySignal, byAgent, payload, log, stepZones, modeGate) {
   const session = ctx.sessions.get(payload.agent.id)
   if (!session) return
   const usage = readUsage(ctx, session, config)
@@ -938,7 +1142,7 @@ function remindIfNeeded(ctx, config, state, bySignal, byAgent, payload, log, ste
   // 闸门必须放在上面两行**之后**：整个"停用 → 启用"期间占用掉到线下时，指示灯也得复位，
   // 否则重新启用后再次越线会被当成"还亮着"，那一次到线提醒永久丢掉（回归修复）。
   // 早退时顺手把这一步之前登记的提醒作废：工具都停着，叫醒它只会吃一次拒绝。
-  if (missingSessionQuery(ctx, config, payload.agent)) {
+  if (missingSessionQuery(ctx, config, payload.agent, modeGate)) {
     if (!st.loggedSearchBlock && typeof log === 'function') {
       st.loggedSearchBlock = true
       log('remind-skip-no-session-search', { agent: id })
@@ -1952,7 +2156,7 @@ function contextMapTool(ctx, config, reminded, modeGate) {
     description:
       '查看当前上下文的分层结构：每一层占了多少、每个压缩块盖了哪几轮和它的标题、以及现在能压到哪里。' +
       '看当前的分层结构、每层占用、以及「可压位置」。提醒和 compress 的拒绝回执会附一张刷新的地图；' +
-      '所有 compress 成功回执都只有一行占用——本轮已经结束，不要再取地图。' +
+      '所有 compress 成功回执只带逐层结果与一行占用，不附地图；只有回执里的场景句说本轮结束时才收手，否则继续当前任务。' +
       '所以只有在你手上还没有地图、或者怀疑地图过期时才需要单独调这个工具；' +
       'compress 里的位置写法只能从地图里抄（序号 1 = 该区最老的块，轮号是 T 开头的那个）。',
     parameters: { type: 'object', properties: {} },
@@ -1962,11 +2166,11 @@ function contextMapTool(ctx, config, reminded, modeGate) {
       const denied = modeGate.blocked(agent)
       if (denied) {
         if (denied === 'session-query-missing') {
-          throw new Error(missingSessionQuery(ctx, config, agent) || '当前会话缺少会话读回工具，Ebbing Context 不参与。')
+          throw new Error(missingSessionQuery(ctx, config, agent, modeGate) || '当前会话缺少会话读回工具，Ebbing Context 不参与。')
         }
         throw new Error(`Ebbing Context 在当前会话不参与（${modeReasonText(denied)}）。`)
       }
-      const blocked = missingSessionQuery(ctx, config, agent)
+      const blocked = missingSessionQuery(ctx, config, agent, modeGate)
       if (blocked) return { text: blocked }
       try {
       // 先画地图、画成功了才发证：渲染抛错时不能让模型以为"已经看过地图"，
@@ -2005,7 +2209,7 @@ function compressTool(ctx, config, log, foldQueues, reminded, modeGate) {
       '一次调用可以给多个键，一起给只断一次前缀缓存，所以攒够了一次压。' +
       '调用时要单独发：同一条消息里只发 compress，不要跟别的工具并行发（后台任务继续跑不算并行）。' +
       `正文单块上限按产物层算（token，不是字数）：压 l0 得到的 L1 块 ${seg.l1}、压 l1 得到的 L2 块 ${seg.l2}、压 l2/l3 得到的 L3 块 ${seg.l3}。` +
-      '压完必须比被压掉的内容小；不达标整批不写，并会告诉你两侧的实际值。' +
+      '压完必须比被压掉的内容小；不达标不写入分层摘要，并会告诉你两侧的实际值。若本次自估占用达到实际输入上限 100%（判定取执行 compress 时的实时自估，含本次调用参数，可能高于刚才的地图读数；等号触发），会在预演前剪短本次要压区间里的旧工具结果，并在回执说明剪了多少。' +
       '被拒绝不等于坏了：照返回值改一处再试，或改压别的层。宿主自带的 /compact 会把分层拍平（表层只剩它写的摘要，我们的块不再出现）；原文事件仍在会话日志里，装了会话搜索可按事件号读回来。它不保留分层，不要用它代替 compress。',
     parameters: {
       type: 'object',
@@ -2027,11 +2231,11 @@ function compressTool(ctx, config, log, foldQueues, reminded, modeGate) {
       const denied = modeGate.blocked(agent)
       if (denied) {
         if (denied === 'session-query-missing') {
-          throw new Error(missingSessionQuery(ctx, config, agent) || '当前会话缺少会话读回工具，Ebbing Context 不参与。')
+          throw new Error(missingSessionQuery(ctx, config, agent, modeGate) || '当前会话缺少会话读回工具，Ebbing Context 不参与。')
         }
         throw new Error(`Ebbing Context 在当前会话不参与（${modeReasonText(denied)}）。`)
       }
-      const blocked = missingSessionQuery(ctx, config, agent)
+      const blocked = missingSessionQuery(ctx, config, agent, modeGate)
       if (blocked) return { text: blocked }
       // 其余异常仍包在 try 里：压缩内部抛错要转成中文原因，不甩 JS 堆栈。
       let sessionAtCall = null
@@ -2115,7 +2319,11 @@ function compressTool(ctx, config, log, foldQueues, reminded, modeGate) {
             (mapText ? '\n\n' + mapText : '\n\n（地图刷新失败：先调 context_map，再按它给的可压位置重试）'),
         }
       }
-      log('compress-ok', { keys: result.results.map((r) => r.key), prunedChars: result.prunedChars })
+      log('compress-ok', {
+        keys: result.results.map((r) => r.key),
+        prunedChars: result.prunedChars,
+        pruneUncertain: result.pruneUncertain === true,
+      })
       // 登记待折叠：真正的替换发生在下一次 pre-step（那时工具返回才存在）。
       // 所有成功回执都只给一行占用，不再给完整地图/可压位置——
       // 2026-11-21 真机日志证明，那份刷新地图会被模型当成"还能再压"的菜单，
@@ -2124,6 +2332,7 @@ function compressTool(ctx, config, log, foldQueues, reminded, modeGate) {
       const summaryText = compactMap(ctx, agent, config, log, scene)
       const lines = receiptLines(result.results, {
         prunedChars: result.prunedChars,
+        pruneUncertain: result.pruneUncertain === true,
         // 切点跨过了缺轮：说明一句，免得块头标签（只写到 to）看起来像漏压了内容。
         swallowed: result.results.flatMap((r) => (Array.isArray(r.swallowed) ? r.swallowed : [])),
         summaryText,
@@ -2281,9 +2490,12 @@ function textOutput() {
 // 的 openAt:never 下 read 仍可用，不能把“没开全文索引”当成“读不回原文”。
 // 必须用 agent scoped 视图：全局 read 在、但本 agent 被 restrict 时，不能靠全局
 // 视图误报可用（与 mode.js 的 assembly 判据同源）。
-function missingSessionQuery(ctx, config, agent) {
+export function missingSessionQuery(ctx, config, agent, modeGate) {
   if (!config.requireSessionQuery) return null
-  if (hasTool(ctx, 'session_event_read', agent)) return null
+  const readable = modeGate && typeof modeGate.sessionReadable === 'function'
+    ? modeGate.sessionReadable(agent)
+    : hasTool(ctx, 'session_event_read', agent)
+  if (readable) return null
   return (
     '「会话读回」不可用（会话搜索插件未启用或工具注册表异常）：请在 DSH 里启用实验性插件「会话搜索」（session search）后重启会话。' +
     '没有 session_event_read，压缩掉的原文取不回来，所以本会话不参与 Ebbing Context。'

@@ -4,8 +4,8 @@
 内部开发用的完整规范不对外发布。
 
 - 插件名：`dsh-ebbing-context`
-- 宿主：DeepSeek Harness（cordis 插件体系）；兼容 `0.2.1-rc.3 ~ 0.4.0-rc.2`（上限即已核对版本，升级宿主前要先核对并更新插件上限）
-- 状态：真机上跑通过压缩；没有可复现的验证记录（安装与验证步骤见 README）
+- 宿主：DeepSeek Harness（cordis 插件体系）；兼容 `0.2.1-rc.3 ~ 0.4.1-alpha.2`（上限即已核对版本，升级宿主前要先核对并更新插件上限；当前上限的 alpha.2 适配为源码级核对）
+- 状态：已发布版本真机跑通过压缩；当前候选的 0.4.1-alpha.2 适配为源码级验证，没有完整真机验收记录（安装与验证步骤见 README）
 
 ---
 
@@ -135,11 +135,13 @@ Ebbing Context 做后者，并坚持一条：**摘要正文永远由模型写**�
 
 ### 5.1 不支持会话的零痕迹
 
-不是所有会话都能安全分层：PTC 展示、`complete` persona、或宿主没有按事件号读回能力时，插件在这些会话里**不留下任何痕迹**——`compress` / `context_map` 对模型不可见，Ebbing Context 系统提示段为空，轮内/收尾/超窗钩子与命令全部 no-op，不写轮次标记、提醒或状态。
+不是所有会话都能安全分层：`complete` persona、缺少会话读回、被外部 restriction 隐藏 EC 工具、无法启用 PTC 直接注入的 PTC 会话，以及极简，都会按能力 no-op。插件在这些会话里**不留下任何痕迹**——`compress` / `context_map` 对模型不可见，Ebbing Context 系统提示段为空，轮内/收尾/超窗钩子与命令全部 no-op，不写轮次标记、提醒或状态。
 
-0.3.0 与 0.4.0 的官方 Web 预设共有五个：标准、聊天、创造、PTC、极简。聊天（`persona.complete`）与 PTC、极简同级；EC 在标准/创造及符合条件的自定义预设工作，在聊天、PTC、极简不工作。判定按能力而不是按 preset 名字：native 工具根、非 complete persona、EC 未被 restrict、会话搜索可用，四条都满足才参与；否则零痕迹。官方聊天模式的 native 工具表只放行 `web_search` / `web_fetch`，EC 的两个工具不在其中，零痕迹判定先走 `tools-missing`；这仍是能力判定，不按 preset 名硬编码。若宿主连 `when` / `restrict` 都没有，工具可能仍可见，但 `execute` 以 `host-hide-unavailable` 拒绝。0.3.0-rc.4 相对 rc.3 的宿主 Bash 参数兼容、终端卡片与回放快照变化没有改 EC 的零痕迹判定与接缝。
+0.4.1-alpha.1/alpha.2 的官方 Web 预设为**智能体（PTC，默认）、传统（原标准 `standard`，默认关闭）、聊天、极简（默认隐藏）**；内置创造（`cordis`）已移除，旧标准/创造会话按传统运行。EC 在传统、符合条件的自定义 native 预设，以及满足直接注入条件的智能体（PTC）工作；聊天（`persona.complete`）与极简仍按能力 no-op。判定按能力而不是按 preset 名字：工具根可见、非 complete persona、EC 未被外部 restrict、会话搜索可用，均满足才参与。
 
-判断在 `agent/created` 做一次，按 agent 缓存；探测只看工具声明与提示段，不带会话或步参数。支持 `when` 的宿主从第一步起隐藏工具；没有 `when` 的宿主用 agent 级工具限制。`systemPrompt` 是加载必需项，缺了插件不加载；`session_event_read` 是唯一取回硬条件，`session_event_search` 只是加分项。
+**PTC 直接注入**：不换 root、不调用宿主 `setRoot`，只对当前 base root 的 `get` / `getAll` 做按 agent 生效的可逆包装，保留原 root 的全部直接工具，并为该 agent 追加 `compress` / `context_map`。这两个工具从 PTC 程序的 SDK 绑定隐藏，`session_event_read` 仍是 SDK 绑定；停用、卸载或 agent 销毁时按原属性描述符还原。宿主缺内部读口、root 不可写、缺读回、EC 工具被外部 restriction 隐藏或存在同名冲突时保持 no-op。PTC 根仍需要会话读回工具；`session_event_search` 只是全文检索加分项。
+
+判断在 `agent/created` 做一次，按 agent 缓存；探测只看工具声明与提示段，不带会话或步参数。支持 `when` 的宿主从第一步起隐藏工具；没有 `when` 的宿主用 agent 级工具限制。`systemPrompt` 是加载必需项，缺了插件不加载；`session_event_read` 是唯一取回硬条件。
 
 总量行并排给两个数：宿主账单口径（与提醒线同源）与插件自估（分层占比的来源）。压缩刚结束时两者可能差得远——宿主的数还带过渡估算，下一步真实请求才会被纠正。分母写「**实际输入上限**」= 模型上下文总长度 − 输出预留，不是裸窗口；只有 budget 真的等于窗口−预留时才写等式，触发 10% 地板时写「已按窗口 W 的 10% 取地板」；百分比写「当前占 X%」并放在算式之后。L1/L2/L3 三行的括号百分比按**各自区上限**算（`round(实际输入上限 × budget.layer)`），表示这一层离自己的上限还有多远；原文没有区上限，仍按实际输入上限并在表下注明。
 
@@ -200,11 +202,11 @@ Ebbing Context 做后者，并坚持一条：**摘要正文永远由模型写**�
 | 触发 | `triggerPct` | 0.75 | 到线提醒 |
 | 提醒 | `lineRepeatStepPct` | 5 | 到线后从提醒线起每多少个百分点一档重复提醒；0–100，0 关闭重复 |
 | 保护 | `keepTurns` | 2 | 原文区保留的最后 N 个已结束轮（必须 ≥ 1；达到总长线时运行时临时按 0） |
-| 行为 | `pruneFirst` | true | 每次压缩前先把超大的工具返回剪短一次 |
+| 行为 | `pruneFirst` | true | 默认开启；只有本插件自估总占用达到实际输入上限 100% 时，才在显式压缩预演前剪本次区间里的旧工具结果；未满 100% 不主动剪，走 cache-first；`false` 关闭，宿主压力剪枝不变 |
 | 行为 | `foldCallRecord` | true | 压缩成功后把"调用 + 返回"折成一句短注 |
 | 行为 | `requireSessionQuery` | true | 没有按事件号读回（`session_event_read`）就停用两个工具 |
 | 行为 | `reservedTokens` | 0 | 读不到路由输出上限时的兜底预留 |
-| 行为 | `presetSync` | false | 可选：按 DSH 官方配置重建标准/创造两个预设，只额外关闭 `compaction-basic.auto`；会覆盖手改，停用/卸载还原；需要 `configEditor` |
+| 行为 | `presetSync` | false | 可选：按 DSH 官方配置镜像当前受管官方预设（0.4.1+ 为传统与智能体 PTC；0.4.0 线为标准、创造与 PTC），只额外关闭 `compaction-basic.auto`；会覆盖手改，停用/卸载还原；需要 `configEditor` |
 
 `keepTurns` 必须是 1–50 的整数。设置页在保存前检查整数，输入小数（如 2.9）会直接报错、不提交给宿主；配置文件里已有的越界值仍由运行时夹到 1–50 并在日志记一次，不会让对话起不来。
 
@@ -212,11 +214,13 @@ Ebbing Context 做后者，并坚持一条：**摘要正文永远由模型写**�
 
 ### 8.1 `presetSync`（默认关闭）
 
-开启后，插件在启动或预设重新加载时读取 DSH 官方的 `preset-standard` / `preset-cordis` 配置，只给嵌套的 `compaction-basic` 加 `auto: false`，再写回完整 preset 覆盖。它是镜像官方配置，因此会覆盖你对这两个预设的手改；自定义预设不受影响。
+开启后，插件在启动或预设重新加载时读取 DSH 官方配置并镜像当前受管官方预设：合法 `profileContext.runtimeVersion` >=0.4.1 为传统（`preset-standard`，preset id 为 `standard`）与智能体（PTC，`preset-ptc`，preset id 为 `ptc`）；0.4.0 线为标准、创造与 PTC；合法 <0.4.0 或版本未知时为标准与创造。它只给嵌套的 `compaction-basic` 加 `auto: false`，再写回完整 preset 覆盖；这是镜像官方配置，因此会覆盖你对受管预设的手改，自定义预设不受影响。
 
-**home patch 护栏**：`sync()` / `restore()` 每次先读 `<DSH_HOME>/cordis.patch.yml`；文件不存在或正文没有这两个 preset 行才继续。出现目标行或读失败就跳过，不写 profile、不还原、不删 prior；`profileContext.home` 缺失时保持旧行为（照常写/还原）但记一次 `preset-sync-home-unknown`。因此 home patch 存在时关闭开关也不会自动还原，需先处理 home patch 或手动删这两个 profile 覆盖行。检测是文本子串级，偏保守（注释命中也会跳过），也可能漏掉 YAML 转义、锚点或 `include` 间接引入，漏报时退化为文档层警告。
+**home patch 护栏**：`sync()` / `restore()` 每次先读 `<DSH_HOME>/cordis.patch.yml`；文件不存在或正文没有当前受管目标行（还原时还包括仍存在的 prior 行）才继续。出现目标行或读失败就跳过，不写 profile、不还原、不删 prior；`profileContext.home` 缺失时保持旧行为（照常写/还原）但记一次 `preset-sync-home-unknown`。因此 home patch 存在时关闭开关也不会自动还原，需先处理 home patch 或手动删 profile 覆盖行。检测是文本子串级，偏保守（注释命中也会跳过），也可能漏掉 YAML 转义、锚点或 `include` 间接引入，漏报时退化为文档层警告。
 
-关闭开关、停用或卸载时，插件恢复开启前的配置：原来没有覆盖就回到官方预设，原来已有覆盖就恢复原覆盖；开启期间的手改也会被这次还原覆盖。直接删除插件目录或离线卸载没有代码执行机会，不会还原，需要手动删覆盖行或把 `auto` 改回。没有 `configEditor` 的宿主不会写入。
+关闭开关、停用或卸载时，插件尽力恢复开启前的配置：原来没有覆盖就回到官方预设，原来已有覆盖就恢复原覆盖；开启期间的手改也会被这次还原覆盖。按目标的完整 prior 恢复，并带 `.v2` 权威副本、单一备份、候选保全与有界重试；当前配置与历史镜像冲突或读取失败时保留外部当前值、不覆盖或删除仍待核验的证据。实际断电、强杀或真实插件管理器强制停用未真机验证。直接删除插件目录或离线卸载没有代码执行机会，不会还原，需要手动删覆盖行或把 `auto` 改回。没有 `configEditor` 的宿主不会写入。
+
+**开启失败**：目标不可用、配置写入失败或状态不可恢复时，插件不冒充成功；永久失败或重试耗尽后会尝试把本次开启的开关写回 `false`，浏览器只有在本次保存后约一分钟内观察到更新的 revision 为 `false` 时才弹失败提示，并提供可复制的排查提示词。写回失败、只读宿主或用户已改配置时只记日志，不保证把开关关闭。首次安装提示与开关状态只保存在本机浏览器，不会自动改配置。
 
 运行中安装/重载本插件后，`presetSync` 需重启 DSH 才生效。首次安装会在同一浏览器弹一次说明，讲清默认关闭、覆盖与还原；不会自动改配置。
 

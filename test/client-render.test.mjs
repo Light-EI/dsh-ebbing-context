@@ -186,11 +186,13 @@ check('中文按钮', zh.page.includes('保存') && zh.page.includes('放弃修�
 check('中文详情按钮', zh.page.includes('详情'))
 check('中文环境不出现英文标题/标签（使用注意里的产品名除外）',
   !zh.page.replace('Ebbing Context 使用注意：', '').includes('Ebbing Context') && !zh.page.includes('L1 share'))
-check('中文使用注意说明选项默认关闭', zh.page.includes('默认关闭') && zh.page.includes('关闭标准/创造模式的原生自动压缩'))
-check('中文使用注意说明开启后的覆盖行为', zh.page.includes('所有手改（包括 auto 以外的字段）会在启动'))
-check('中文使用注意按基础组件解释不工作条件',
-  zh.page.includes('基础组件') && zh.page.includes('PTC、极简、聊天模式'))
-check('中文字段有 presetSync', zh.page.includes('关闭标准/创造模式的原生自动压缩'))
+check('中文使用注意说明选项默认关闭', zh.page.includes('默认关闭') && zh.page.includes('关闭受管官方预设的原生自动压缩'))
+check('中文使用注意说明开启后的覆盖行为', zh.page.includes('所有手改（包括 auto 以外的字段）会在启动')
+  && zh.page.includes('开启后会一并关闭 PTC 预设的 compaction-basic.auto') && !zh.page.includes('不覆盖 PTC'))
+check('中文使用注意说明 PTC 支持与不工作条件',
+  zh.page.includes('基础组件') && zh.page.includes('智能体模式（PTC）也可用')
+  && zh.page.includes('聊天模式（complete persona）') && zh.page.includes('极简'))
+check('中文字段有 presetSync', zh.page.includes('关闭受管官方预设的原生自动压缩'))
 check('中文环境不出现英文按钮', !zh.page.includes('Discard changes') && !zh.page.includes('Details'))
 
 // —— 英文宿主：只出英文 ——
@@ -198,11 +200,13 @@ check('英文标题', en.page.includes('Ebbing Context'))
 check('英文提示', en.page.includes('Click "Save" at the bottom'))
 check('英文字段标签', en.page.includes('L1 share') && en.page.includes('L1 block limit'))
 check('英文分组', en.page.includes('Quota') && en.page.includes('Behavior'))
-check('英文使用注意说明选项默认关闭', en.page.includes('off by default') && en.page.includes('Disable native auto-compaction in Standard/Creator'))
-check('英文使用注意说明开启后的覆盖行为', en.page.includes('overwritten at startup or when the presets are reloaded'))
-check('英文使用注意按基础组件解释不工作条件',
-  en.page.includes('DSH base components') && en.page.includes('PTC, Chat, Minimal'))
-check('英文字段有 presetSync', en.page.includes('Disable native auto-compaction in Standard/Creator'))
+check('英文使用注意说明选项默认关闭', en.page.includes('off by default') && en.page.includes('Disable native auto-compaction in managed official presets'))
+check('英文使用注意说明开启后的覆盖行为', en.page.includes('overwritten at startup or when the presets are reloaded')
+  && en.page.includes("turns off PTC's compaction-basic.auto when enabled") && !en.page.includes('does not cover the PTC preset'))
+check('英文使用注意说明 PTC 支持与不工作条件',
+  en.page.includes('DSH base components') && en.page.includes('Agent Mode (PTC)')
+  && en.page.includes('Chat (complete persona)') && en.page.includes('Minimal'))
+check('英文字段有 presetSync', en.page.includes('Disable native auto-compaction in managed official presets'))
 check('英文按钮', en.page.includes('Save') && en.page.includes('Discard changes'))
 check('英文详情按钮', en.page.includes('Details'))
 check('英文环境不出现中文标题/标签', !en.page.includes('EC上下文设置') && !en.page.includes('配额'))
@@ -217,6 +221,40 @@ check('已开启 presetSync 时不弹首次安装提示', introOn.overlayPage ==
 check('没有 configForms 时不注册首次安装提示', !noForms.overlay)
 check('只读 profile 不弹首次安装提示', readOnly.overlayPage === '')
 check('首装弹窗说明运行中重载需重启', zh.overlayPage.includes('需重启 DSH') && en.overlayPage.includes('restart DSH'))
+
+// 开启动作刚保存、宿主侧同步失败把 presetSync 写回 false：开关显示为关，同时弹窗。
+{
+  const store = new Map()
+  const savedStorage = globalThis.localStorage
+  globalThis.localStorage = {
+    getItem: (key) => (store.has(key) ? store.get(key) : null),
+    setItem: (key, value) => { store.set(key, String(value)) },
+    removeItem: (key) => { store.delete(key) },
+  }
+  const pendingKey = 'dsh-ebbing-context:preset-sync-enable-pending-v1'
+  const pending = () => JSON.stringify({ v: 2, at: Date.now(), revision: 6 })
+  store.set(pendingKey, pending())
+  const failedZh = applyWith({ locale: makeLocale('zh'), configForms: makeForms({ presetSync: false }) })
+  const failedOverlay = (app) => app.host.regs.find((r) => r.def
+    && r.def.name === 'shell.overlay' && r.def.id === 'ebbing-context-preset-sync-failed')
+  const zhOverlay = failedOverlay(failedZh)
+  const zhFailed = zhOverlay ? render(zhOverlay.comp, {}) : ''
+  store.set(pendingKey, pending())
+  const failedEn = applyWith({ locale: makeLocale('en'), configForms: makeForms({ presetSync: false }) })
+  const enOverlay = failedOverlay(failedEn)
+  const enFailed = enOverlay ? render(enOverlay.comp, {}) : ''
+  check('开启失败提示：有 fresh pending 且开关已为 false 时弹出中文模态', zhFailed.includes('开启失败，开关已回到关闭')
+    && zhFailed.includes('preset-sync-enable-failed')
+    && zhFailed.includes('让 AI 帮你排查并修复')
+    && zhFailed.includes('我的 DSH 里 Ebbing Context 的 presetSync 开启失败'))
+  check('开启失败提示：英文模态同义', enFailed.includes('Could not turn it on — the switch is back off')
+    && enFailed.includes('preset-sync-give-up')
+    && enFailed.includes('copy this prompt to an AI assistant')
+    && enFailed.includes("Ebbing Context's presetSync failed to enable in my DSH"))
+  check('开启失败提示只在失败 overlay 里，不改变设置页的行/开关', failedZh.row && failedZh.section
+    && !failedZh.page.includes('开启失败，开关已回到关闭'))
+  globalThis.localStorage = savedStorage
+}
 
 // —— 拿不到 locale 服务：退回中文（老宿主/测试环境） ——
 check('无 locale 服务时行页退回中文',
@@ -335,6 +373,150 @@ check('渲染器按语言二选一（label/detailEn 仍保留两套）', source.
   check('B7：keepTurns=2.9 不提交给宿主，并显示“必须是整数”错误',
     mutations.length === 0 && plain(afterSave).includes('原文区留住最后几轮（必须是整数）'),
     `mutations=${JSON.stringify(mutations)} text=${plain(afterSave).slice(0, 300)}`)
+}
+
+// —— B2：pending 的 revision 门槛、跨页清除与存储失效兜底 ——
+{
+  const start = source.indexOf('const PRESET_SYNC_ENABLE_PENDING_KEY')
+  const end = source.indexOf('const PRESET_SYNC_FAILED = {', start)
+  const helperSource = source.slice(start, end)
+  const makePending = (realm) => new Function('globalThis',
+    helperSource + '; return { mark: markPresetSyncEnablePending, clear: clearPresetSyncEnablePending, manualClose: markPresetSyncManualClose, check: shouldShowPresetSyncEnableFailure, read: readPresetSyncEnablePending, subscribe: subscribePresetSyncEnablePending }'
+  )(realm)
+  const snapshot = (value, revision) => ({
+    status: 'ready', value: { presetSync: value }, revision, writable: true,
+  })
+  const makeSharedStore = () => {
+    const values = new Map()
+    return {
+      values,
+      store: {
+        getItem: (key) => (values.has(key) ? values.get(key) : null),
+        setItem: (key, value) => values.set(key, String(value)),
+        removeItem: (key) => values.delete(key),
+      },
+    }
+  }
+
+  const shared = makeSharedStore()
+  const a = makePending({ localStorage: shared.store })
+  const b = makePending({ localStorage: shared.store })
+  a.mark(5)
+  check('B2：保存 revision 门槛挡住旧 false，跨页手动关闭后不回退本页内存',
+    !a.check(snapshot(false, 4))
+    && !a.check(snapshot(false, 5))
+    && a.check(snapshot(false, 6))
+    && (() => {
+      a.mark(5)
+      b.clear()
+      return !a.check(snapshot(false, 9)) && !a.read()
+    })())
+
+  let notified = 0
+  let sawFastFalse = false
+  const run = makePending({ localStorage: makeSharedStore().store })
+  const unsubscribe = run.subscribe(() => {
+    notified += 1
+    sawFastFalse = run.check(snapshot(false, 6))
+  })
+  run.mark(5)
+  unsubscribe()
+  check('B2：mark 主动唤醒检查，快速回退不依赖后续宿主通知',
+    notified === 1 && sawFastFalse)
+
+  const brokenStore = {
+    getItem: () => null,
+    setItem: () => { throw new Error('quota exceeded') },
+    removeItem: () => {},
+  }
+  const memoryOnly = makePending({ localStorage: brokenStore })
+  memoryOnly.mark(5)
+  check('B2：只有存储写入失败才启用本页内存兜底',
+    memoryOnly.check(snapshot(false, 6)))
+
+  const legacy = makeSharedStore()
+  legacy.values.set('dsh-ebbing-context:preset-sync-enable-pending-v1', String(Date.now()))
+  const legacyPending = makePending({ localStorage: legacy.store })
+  const realNow = Date.now
+  let expired = false
+  const expiredPending = makePending({ localStorage: makeSharedStore().store })
+  try {
+    Date.now = () => 100000
+    expiredPending.mark(5)
+    Date.now = () => 160001
+    expired = !expiredPending.check(snapshot(false, 6))
+  } finally {
+    Date.now = realNow
+  }
+  check('B2：旧时间戳格式和过期待确认不会断言自动回退',
+    !legacyPending.check(snapshot(false, 99)) && legacy.values.size === 0 && expired)
+
+  // 另一页先看到已开启的 r6 并手动关闭到 r7；A 页开启保存的迟到成功回包才到，
+  // 它只带着更老的 r5 基线。不能用 r7=false 误报“A 的开启被自动回退”。
+  const reverseShared = makeSharedStore()
+  const lateA = makePending({ localStorage: reverseShared.store })
+  const manualB = makePending({ localStorage: reverseShared.store })
+  manualB.manualClose(6)
+  lateA.mark(5)
+  check('B2：另一页手动关闭后，更老基线的迟到开启回包不再登记或误报',
+    !lateA.read() && !lateA.check(snapshot(false, 7)))
+
+  const beforeShared = makeSharedStore()
+  const earlierA = makePending({ localStorage: beforeShared.store })
+  const laterB = makePending({ localStorage: beforeShared.store })
+  earlierA.mark(5)
+  laterB.manualClose(6)
+  check('B2：已登记的旧 pending 也被更新的手动关闭标记压住',
+    !earlierA.check(snapshot(false, 7)))
+
+  lateA.mark(7)
+  check('B2：手动关闭之后的新基线仍可正常登记',
+    !!lateA.read() && lateA.check(snapshot(false, 8)))
+}
+
+// —— D2：关闭弹窗后才兑现的复制 Promise 不能污染下一次提示 ——
+{
+  const start = source.indexOf('const copyPrompt = () => {')
+  const end = source.indexOf("return h('div', {", start)
+  const copySource = source.slice(start, end)
+  const makeCopy = (navigator, promptRef, copySessionRef, setCopied, copyTimerRef, timer) =>
+    new Function('navigator', 'window', 'document', 'promptRef', 'copySessionRef', 't', 'setCopied', 'copyTimerRef', 'setTimeout',
+      copySource + ';return copyPrompt'
+    )(
+      navigator,
+      { getSelection: () => ({ removeAllRanges() {}, addRange() {} }) },
+      { createRange: () => ({ selectNodeContents() {} }) },
+      promptRef,
+      copySessionRef,
+      { aiPrompt: 'check logs' },
+      setCopied,
+      copyTimerRef,
+      timer,
+    )
+  const runCopy = async (late) => {
+    let resolveWrite
+    let copied = false
+    let timerCalls = 0
+    const nav = {
+      clipboard: {
+        writeText: () => new Promise((resolve) => { resolveWrite = resolve }),
+      },
+    }
+    const session = { current: 1 }
+    const copy = makeCopy(nav, { current: {} }, session, (value) => { copied = value }, { current: null }, () => {
+      timerCalls += 1
+      return 1
+    })
+    copy()
+    if (late) session.current += 1
+    resolveWrite()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    return { copied, timerCalls }
+  }
+  const normal = await runCopy(false)
+  const late = await runCopy(true)
+  check('D2：正常复制会反馈，关闭后迟到的成功不设置 copied 或新计时器',
+    normal.copied === true && normal.timerCalls === 1 && late.copied === false && late.timerCalls === 0)
 }
 
 if (failed) {

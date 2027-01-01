@@ -21,6 +21,6 @@ jobs:
           node-version: ${{ matrix.node }}
       - name: syntax check
         run: |
-          for f in index.js client.js lib/*.js; do node --check "$f"; done
+          for f in index.js client.js lib/*.js lib/host/*.js; do node --check "$f"; done
       - name: unit tests
         run: npm test

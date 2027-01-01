@@ -19,9 +19,17 @@
 
 ---
 
-## 状态（0.2.39 已发布）
+## 状态（0.4.1-alpha.2.0 候选，未发布；0.2.39 已发布）
 
-**0.2.39 是当前已发布版本（2026-12-30）**：新增 L1/L2/L3 各自的最小可压占比（`minCompressPct`，默认各 45，0 关闭该层；按本层整层自估已用 ÷ 本层预算上限，低于时该层本步按没有可压块处理，占用到总长线时临时按 0，原文 L0 不受影响），以及到线后的重复提醒步长（`lineRepeatStepPct`，默认 5 个百分点，0 关闭重复；按固定档位从提醒线起算，如 75→80→85；一步跨多档只发一条，回落到线下复位；每次仍是当步内联提醒并附最新地图）。地图、提醒、`compress` 的拒绝与级联、设置页和提示词同步；全套 16 文件 **932 项** 测试通过。本机未自动装机。
+**0.4.1-alpha.2.0 是当前待审候选（未发布，2027-01-01）：** 首次启用 `<DSH版本前缀>.<适配序号>` 新编号，承接 0.2.40–0.2.42 全部未发布内容，并完成 DSH 0.4.1-alpha.2 源码级适配（没有必须的生产运行时改动）。在 DSH 0.4.1-alpha.1/alpha.2 上，官方 PTC 可用；`presetSync` 同时管理传统/智能体（PTC）（0.4.1+）或标准/创造/PTC（0.4.0 线）官方预设，开启时关闭 `compaction-basic.auto`，停用/卸载按逐行 prior 与 `.v2` 权威副本还原。PTC 采用当前 base root 上按 agent 生效的可逆直接工具注入：不调用 `setRoot`、不新增作用域 root，保留原根全部直接工具并追加 `compress` / `context_map`；最终 `get` 必须可用且与 `getAll` 同名条目严格同一对象，每次新建包装或缺失 `get` 时按 `probe-failed` 清理；最终启用前还确认 `restrict` 有撤销函数且两项 SDK 注册确实隐藏。`presetSync` 状态有候选封顶、原子替换、备份回退、锁内核验和 home 护栏；开启失败写回关闭，浏览器只在本次保存后约一分钟内观察到 revision 更新的 false 时弹窗，另一页手动关闭用临时 revision 标记压住迟到的旧开启回包。**显式压缩默认采用 cache-first，仅在自估 100% 时例外**：`pruneFirst` 默认开启，只有本插件自估上下文总占用达到实际输入上限的 100%（不是宿主 `usage.ratio`）时，才在显式压缩预演前剪本次要写入区间里的旧工具结果（判定取执行压缩时的实时自估，含本次调用参数，可能高于刚才地图读数；等号触发）；未到 100% 不查询剪枝服务、不先改历史，成功后摘要接管整段。旧 `pruneFirst:false` 可关闭这条主动剪枝；宿主自己的压力剪枝与溢出恢复不受影响。兼容 `configEditor.edit` 的旧动作失效时在锁内抛中止信号，阻止宿主继续提交，避免丢注释或触发 reconcile。回归测试覆盖等号边界、实时计量与旧结论清理。
+
+peer 上限改为 `<=0.4.1-alpha.2`，测试 16 文件 **1068 项**（client 42、client-render 70、prestep 162、preset-sync 74、mode 67、compress-e2e 181）；本机已装 0.2.39 / 0.4.0-rc.2（2026-12-30 核实）；alpha.2 未真机，用户已裁定不在本机安装第二套 DSH；未发布、未装机。
+
+**0.2.42 原候选（未发布，2027-01-01；已被 0.4.1-alpha.2.0 取代）：** 完成 DSH 0.4.1-alpha.1 的 PTC 可逆直接注入、`presetSync` 覆盖官方 PTC 预设、候选保全与失败回退、显式压缩 cache-first/自估 100% 门槛；全部内容已并入当前候选。
+
+**0.2.41 原候选（未发布，2026-12-30；已被 0.2.42 取代）：在 DSH 0.4.1-alpha.1 适配之上接入 PTC 混合根，默认智能体模式（PTC）可用。** 0.2.40 原候选（只做 `presetSync` 目标代际适配、PTC 仍 no-op）未发布，已并入本版。0.4.1 起默认新会话是 PTC；当宿主提供 agent 作用域自定义工具根、`getRegistration` 与 `restrict`，会话有 `session_event_read` 且 EC 工具没有被外部 restriction 隐藏时，插件保留 `run_code`，把 `compress` / `context_map` 变为直接工具，并把它们从 PTC SDK 绑定隐藏（`session_event_read` 仍是 SDK 绑定）；`complete persona`、缺读回、被外部 restriction 隐藏或宿主缺接口的 PTC 会话仍 no-op。本版 `presetSync` 尚不覆盖 PTC；0.2.42 已纳入。peer 上限 `<=0.4.1-alpha.1`，测试 16 文件 **951 项**；真实宿主探针在已装 0.4.0-rc.2 上通过（含真实 `run_code` transport 与直接工具路由，最小 runtime 不代表宿主自带 Node PTC 运行时），alpha.1 未真机；本机（2026-12-30 核实）已装 0.2.39 / 0.4.0-rc.2，最新已发布仍是 0.2.39。
+
+**0.2.39 是最新已发布版本（2026-12-30）**：新增 L1/L2/L3 各自的最小可压占比（`minCompressPct`，默认各 45，0 关闭该层；按本层整层自估已用 ÷ 本层预算上限，低于时该层本步按没有可压块处理，占用到总长线时临时按 0，原文 L0 不受影响），以及到线后的重复提醒步长（`lineRepeatStepPct`，默认 5 个百分点，0 关闭重复；按固定档位从提醒线起算，如 75→80→85；一步跨多档只发一条，回落到线下复位；每次仍是当步内联提醒并附最新地图）。地图、提醒、`compress` 的拒绝与级联、设置页和提示词同步；全套 16 文件 **932 项** 测试通过。本机未自动装机。
 
 **0.2.38 是上一已发布版本（2026-12-29）：DSH 0.4.0-rc.2 源码级适配。** rc.2 的 tag 为 `dsh-v0.4.0-rc.2`（commit `29eacede0b60be1d4943f53ab40854d55a207ffd`，npm 发布时间 2026-12-29T11:51:58.925Z）。与 rc.1 的完整源码树对比为 26,549→26,576 个常规文件、587 个变化路径条目（560 改 / 27 增 / 0 删）；EC 消费的 24 个 package + 4 个 vendor src 中 672 个受监控源码/文档/测试文件逐一 SHA-256 相同，24 个 package.json 只有版本行变化；4 个 vendor 目录整体无变化。**rc.2 适配本身没有必须的 EC 生产运行时代码改动**：唯一非 UI 的运行时源码变化是 `util/file-operations` 在 POSIX 上把 `write`/`apply_patch` 新建文本文件的权限从 `0600` 改为 `0644`（受宿主 umask 限制），以及若干聊天/侧栏 UI/CSS；EC 不调用宿主文件工具或 `ctx.fs`，会话/工具/压缩/提醒/设置页/`presetSync` 契约均未变。peer 上限改为 `<=0.4.0-rc.2`，测试仍为 16 文件 **855 项**；rc.2 未装机，本机当前为 0.2.37 / DSH 0.4.0-rc.1。
 
@@ -33,7 +41,7 @@
 
 **0.2.34 是上一候选（未发布，2026-12-23；已被 0.2.35 取代）：DSH 0.3.0-rc.5 源码级适配。** rc.4→rc.5 共 7 个提交、全量 diff 472 个文件：450 个 `package.json` 仅版本号变化，22 个非包文件（`tool-pwsh` 6、`ui-tool` 6、`webworker-runtime` 7、Web 预览测试 1、pwsh 会话快照 2）；EC 消费的 24 个 package + 4 个 vendor src（655 个文件，排除 `package.json`）逐文件 SHA-256 无差异，EC 不消费这些模块，**0 处运行时代码改动**。peer 候选上限改到 `<=0.3.0-rc.5`；当时全套 16 文件 806 项；rc.5 未装机。
 
-代码完整，测试全绿（`blocks` 171 / `callfold` 26 / `client` 37 / `client-render` 59 / `compress` 51 / `compress-e2e` 162 / `config` 55 / `imageprice` 19 / `log` 7 / `map` 82 / `mode` 26 / `preset-sync` 24 / `prestep` 156 / `scope` 7 / `state` 42 / `usage` 8，共 932 项）。**0.2.33 是更早一版（2026-12-22）**：修复宿主跳过的空消息节点阻断 L1/L2/L3 压缩的问题——空节点对区间纯度检查透明，但仍计入被遮蔽事件号范围与取回线索；同时补精确映射守卫（条数相同但错位时也拒绝精确路径）、退化路径成本估算与地图说明。兼容上限仍为 `<=0.3.0-rc.4`，不改配置、阈值或级联。**0.2.32 是更早一版（2026-12-20）**：压缩提示词收口——压不压看“可预见未来是否还需要”，旧块自身已闭环但当前任务仍需要也留下；地图 l1/l2/l3 行去掉 `to=1`/最大号等两端强调、统一预算公式并修复 `max=1` 重复；仅提示词与文档改动，兼容上限仍为 `<=0.3.0-rc.4`，不改变压缩判定与配置。**0.2.31 是更早一版（2026-12-18）**：新增 DSH 0.3.0-rc.4 源码级兼容（peer 上限 `<=0.3.0-rc.4`）；rc.4 相对 rc.3 只有 4 个提交；宿主 Bash 工具执行时支持省略 `description`（模型 schema 仍要求），并同步终端卡片展示与测试，EC 不消费 tool-bash/ui-tool，运行时代码未变。**0.2.30 是更早一版（2026-12-16）**：新增 DSH 0.3.0-rc.3 源码级兼容（peer 上限 `<=0.3.0-rc.3`）；rc.3 把官方 chat 的 native tool registry 收紧为只放行 `web_search`/`web_fetch`，EC 的两个工具不进入其装配结果，零痕迹路径先判 `tools-missing`（仍 no-op、无写入）；EC 消费的其余接缝未变。**0.2.29 是更早一版（2026-12-14）**：新增 DSH 0.3.0-rc.2 兼容（peer 上限 `<=0.3.0-rc.2`），无运行时代码改动；**0.2.28 是更早一版（2026-12-13）**：rc.1 兼容、chat 零痕迹判定与 `presetSync` home patch 安全护栏，包含 0.2.27 的 `keepTurns` 收口与 alpha.1 适配。完整版本史见仓库 `CHANGELOG.md`。
+代码完整，测试全绿（`blocks` 171 / `callfold` 26 / `client` 42 / `client-render` 70 / `compress` 51 / `compress-e2e` 181 / `config` 59 / `imageprice` 19 / `log` 7 / `map` 82 / `mode` 67 / `preset-sync` 74 / `prestep` 162 / `scope` 7 / `state` 42 / `usage` 8，共 1068 项）。**0.2.33 是更早一版（2026-12-22）**：修复宿主跳过的空消息节点阻断 L1/L2/L3 压缩的问题——空节点对区间纯度检查透明，但仍计入被遮蔽事件号范围与取回线索；同时补精确映射守卫（条数相同但错位时也拒绝精确路径）、退化路径成本估算与地图说明。兼容上限仍为 `<=0.3.0-rc.4`，不改配置、阈值或级联。**0.2.32 是更早一版（2026-12-20）**：压缩提示词收口——压不压看“可预见未来是否还需要”，旧块自身已闭环但当前任务仍需要也留下；地图 l1/l2/l3 行去掉 `to=1`/最大号等两端强调、统一预算公式并修复 `max=1` 重复；仅提示词与文档改动，兼容上限仍为 `<=0.3.0-rc.4`，不改变压缩判定与配置。**0.2.31 是更早一版（2026-12-18）**：新增 DSH 0.3.0-rc.4 源码级兼容（peer 上限 `<=0.3.0-rc.4`）；rc.4 相对 rc.3 只有 4 个提交；宿主 Bash 工具执行时支持省略 `description`（模型 schema 仍要求），并同步终端卡片展示与测试，EC 不消费 tool-bash/ui-tool，运行时代码未变。**0.2.30 是更早一版（2026-12-16）**：新增 DSH 0.3.0-rc.3 源码级兼容（peer 上限 `<=0.3.0-rc.3`）；rc.3 把官方 chat 的 native tool registry 收紧为只放行 `web_search`/`web_fetch`，EC 的两个工具不进入其装配结果，零痕迹路径先判 `tools-missing`（仍 no-op、无写入）；EC 消费的其余接缝未变。**0.2.29 是更早一版（2026-12-14）**：新增 DSH 0.3.0-rc.2 兼容（peer 上限 `<=0.3.0-rc.2`），无运行时代码改动；**0.2.28 是更早一版（2026-12-13）**：rc.1 兼容、chat 零痕迹判定与 `presetSync` home patch 安全护栏，包含 0.2.27 的 `keepTurns` 收口与 alpha.1 适配。完整版本史见仓库 `CHANGELOG.md`。
 
 真机上碰到过、已经修掉的三个问题：
 
@@ -43,15 +51,15 @@
 
 装的时候建议：先备份 profile；装完看插件卡片是否「运行中」；确认 `context_map` / `compress` / `/context-status` 都在；先拿新会话试，别拿长会话试。
 
-目标宿主：**DSH 0.2.1-rc.3 ~ 0.4.0-rc.2（0.2.38 上限；0.2.37 只到 0.4.0-rc.1；0.2.36 只到 0.4.0-alpha.2；0.2.35 只到 0.4.0-alpha.1；0.2.34 只到 0.3.0-rc.5；0.2.33/0.2.32/0.2.31 只到 0.3.0-rc.4；0.2.30 只到 0.3.0-rc.3；0.2.29 只到 0.3.0-rc.2；0.2.28 只到 0.3.0-rc.1；0.2.27 只到 0.3.0-alpha.1；0.2.26 只到 0.2.3-alpha.4；0.2.22 只到 0.2.3-alpha.2，0.2.21 及更早只到 0.2.2-rc.5）**。0.4.0-rc.1 桌面版自带 Electron 44.11.5（内置 Node 24.22.3，满足 `^24.22.3 || >=26.13.1`），PATH 上的 Node 不是插件运行时。0.3.0-rc.1 已在本机实装并跑通地图/真实压缩/presetSync 写入；2026-12-22 在本机 rc.4 + 插件 0.2.32 上验证了地图与真实压缩（l0）；2026-12-29 确认本机已装 **0.2.37 / 宿主 0.4.0-rc.1**，已见地图提醒、真实 `compress` 与标准/创造 `presetSync` 写入日志，但面板运行中、两个工具、`/context-status`、改配置后重压四项与完整真机验收仍缺；0.4.0-rc.2 尚未装机；0.3.0-rc.2/rc.3/rc.5 与 0.4.0-alpha.1–alpha.3 尚缺完整真机证据；rc.4 的 restrict 混合树、PTC 嵌套、presetSync home patch、停用/卸载还原尚未验证。投影读口按 `getProjections` → `snapshot` → `stateOf` 回退（0.3.0-alpha.1 起使用前一读口），会话事件以 `snapshotEvents()` 优先、旧宿主退回日志。零痕迹闸门在 0.2.2-rc.4/rc.5 走 `when`，其余已核对宿主（含 0.3.0-rc.1–rc.5、0.4.0-alpha.1–rc.2）走 `restrict`。0.4.0-rc.1 的消费面变化与兼容结论见公开规范：宿主摘要请求在同路由时沿用推理档位，类型声明迁至 `/types`，客户端模块图函数逻辑不变地抽出；EC 无需运行时改动。0.4.0-rc.2 相对 rc.1 的受监控 EC 消费面 0 源文件变化，24 个 package.json 仅版本行变化，EC 同样无需运行时改动。宿主再出新版会因 peer 上限被拒；`0.4.0-rc.2` 命中当前上限。四项受控冒烟（面板运行中、两个工具、`/context-status`、改配置后重压）仍待逐项留证。
+目标宿主：**DSH 0.2.1-rc.3 ~ 0.4.1-alpha.2（0.4.1-alpha.2.0 上限；0.2.42/0.2.41/0.2.40 上限 0.4.1-alpha.1；0.2.39/0.2.38 上限 0.4.0-rc.2；0.2.37 只到 0.4.0-rc.1；0.2.36 只到 0.4.0-alpha.2；0.2.35 只到 0.4.0-alpha.1；0.2.34 只到 0.3.0-rc.5；0.2.33/0.2.32/0.2.31 只到 0.3.0-rc.4；0.2.30 只到 0.3.0-rc.3；0.2.29 只到 0.3.0-rc.2；0.2.28 只到 0.3.0-rc.1；0.2.27 只到 0.3.0-alpha.1；0.2.26 只到 0.2.3-alpha.4；0.2.22 只到 0.2.3-alpha.2，0.2.21 及更早只到 0.2.2-rc.5）**。0.4.0-rc.1 桌面版自带 Electron 44.11.5（内置 Node 24.22.3，满足 `^24.22.3 || >=26.13.1`），PATH 上的 Node 不是插件运行时。0.3.0-rc.1 已在本机实装并跑通地图/真实压缩/presetSync 写入；2026-12-22 在本机 rc.4 + 插件 0.2.32 上验证了地图与真实压缩（l0）；2026-12-30 核实本机已装 **0.2.39 / 宿主 0.4.0-rc.2**（profile 与桌面运行时均为 rc.2），已见地图提醒、真实 `compress` 与标准/创造 `presetSync` 写入日志，但面板运行中、两个工具、`/context-status`、改配置后重压四项与完整真机验收仍缺；0.4.1-alpha.1/alpha.2 尚未装机；0.3.0-rc.2/rc.3/rc.5 与 0.4.0-alpha.1–alpha.3 尚缺完整真机证据；rc.4 的 restrict 混合树、PTC 嵌套、presetSync home patch、停用/卸载还原尚未验证。投影读口按 `getProjections` → `snapshot` → `stateOf` 回退（0.3.0-alpha.1 起使用前一读口），会话事件以 `snapshotEvents()` 优先、旧宿主退回日志。零痕迹闸门在 0.2.2-rc.4/rc.5 走 `when`，其余已核对宿主（含 0.3.0-rc.1–rc.5、0.4.0-alpha.1–rc.2、0.4.1-alpha.1/alpha.2）走 `restrict`。0.4.0-rc.1 的消费面变化与兼容结论见公开规范：宿主摘要请求在同路由时沿用推理档位，类型声明迁至 `/types`，客户端模块图函数逻辑不变地抽出；EC 无需运行时改动。0.4.0-rc.2 相对 rc.1 的受监控 EC 消费面 0 源文件变化，24 个 package.json 仅版本行变化，EC 同样无需运行时改动。0.4.1-alpha.1 相对 rc.2 的 24+4 监控面有 142 个文件变化（22 src），Cordis 生命周期与新的 admitting 投影不触 EC 旧接缝；0.2.40 已让 `presetSync` 在 0.4.1+ 只接管 `preset-standard`（内置创造已移除）；0.2.41 起接入 PTC 支持，改为当前 base root 上按 agent 可逆的直接工具注入（不调用 setRoot、不改 root 选择，原 root 全部直接工具保留，`compress`/`context_map` 也直接可见并从 SDK 隐藏，`session_event_read` 仍是 SDK 绑定；关闭按原属性描述符还原）；0.2.42 把官方 PTC 预设也纳入 `presetSync`（0.4.0 起；0.4.1+ 为传统与 PTC，0.4.0 线为标准、创造与 PTC）。0.4.1-alpha.2 相对 alpha.1 的 24+4 监控面有 90 项变化（22 src），Cordis `ctx.get()` strict 参数移除、Fiber 生命周期重构、`session/before-append` 与 PTC SDK 类型渲染均核对，未发现必须的 EC 运行时改动。宿主再出新版会因 peer 上限被拒；`0.4.1-alpha.2` 命中当前上限。四项受控冒烟（面板运行中、两个工具、`/context-status`、改配置后重压）仍待逐项留证。
 
 ---
 
 ## 它怎么工作
 
-- **不支持会话对模型零痕迹**：PTC、极简、聊天模式（complete persona）、自定义 complete persona、缺会话搜索时，**在正常受支持宿主上**，模型工具表里没有 `compress` / `context_map`，系统提示里没有 `ebbing-context` 段；不写标记、提醒、折叠注或状态。判定不看 preset 名字：内置标准/创造，以及任何“native 工具根 + 非 complete persona + 会话搜索可用”的自定义 preset 都正常；PTC/complete/被 restrict/缺搜索则 no-op。`/context-status` 仍可查看“不参与 + 原因”。若宿主连 `when`/`restrict` 都没有，工具可能仍可见，但 execute 会以 `host-hide-unavailable` 拒绝。
+- **不支持会话对模型零痕迹**：在聊天模式（complete persona）、自定义 complete persona、缺会话读回、EC 工具被外部 restriction 隐藏、无法启用 PTC 直接注入的 PTC 会话，以及极简模式下，**在正常受支持宿主上**，模型工具表里没有 `compress` / `context_map`，系统提示里没有 `ebbing-context` 段；不写标记、提醒、折叠注或状态。判定不看 preset 名字：内置传统（standard）与旧版本创造（cordis），以及任何“native 工具根 + 非 complete persona + 会话搜索可用”的自定义 preset 都正常；PTC 根在宿主提供 `selectBaseRoot` 与 `getRegistration`、root 可包装、EC 两个工具未被外部 restrict 且会话可读回时启用直接注入（见下）；complete、被 restrict、缺读回或宿主缺接口则 no-op。`/context-status` 仍可查看“不参与 + 原因”。若宿主连 `when`/`restrict` 都没有，工具可能仍可见，但 execute 会以 `host-hide-unavailable` 拒绝。
 
-0.3.0 的官方 Web 预设共有五个：**标准、聊天、创造、PTC、极简**。聊天是官方预设，和 PTC、极简同级；EC 在标准/创造及符合条件的自定义预设工作，聊天（`persona.complete`）与 PTC、极简一样不工作。
+0.4.1-alpha.1/alpha.2 起的官方 Web 预设为 **智能体（PTC，默认）、传统（原标准，`standard`，默认关闭）、聊天、极简（默认隐藏）**；内置创造（`cordis`）已移除，旧标准/创造会话按传统运行，未声明同名自定义时 `cordis` 是 `standard` 的别名。EC 在传统（`standard`）、符合条件的自定义 native preset，以及满足 PTC 直接注入条件的智能体（PTC）工作；聊天（`persona.complete`）与极简仍按能力 no-op。**默认 PTC 会话在支持的宿主上直接可用，不再需要切到传统模式**；直接注入条件不满足（宿主缺接口、缺 `session_event_read`、被外部 restrict 或 complete persona）时仍 no-op。PTC 直接注入不换 root：只对当前 base root 的 `get`/`getAll` 按 agent 可逆地加入 `compress` / `context_map`，原 root 的直接工具继续可用；两工具已从 PTC 程序的 SDK 绑定隐藏，`session_event_read` 仍是 SDK 绑定，关闭后按原属性描述符还原。`presetSync` 在 0.4.0 线及以后、宿主版本可读时也管理 PTC 预设（0.4.1+ 为传统与 PTC；0.4.0 线为标准、创造与 PTC），开启后会一并关闭 `compaction-basic.auto`，无需手动关。0.4.0 及以前官方共有标准、聊天、创造、PTC、极简五个预设；0.4.0 线 EC 在标准/创造、符合条件的自定义预设和满足直接注入条件的 PTC 工作，更早/版本未知时 `presetSync` 只管理标准/创造。
 - **两个工具 + 一条命令**：`context_map`（看当前分层结构与占用）、`compress`（执行一次压缩）、`/context-status`（只读，内容和地图一致）。
 - **键名 = 要压的那一层**：`l0` 压原文区头部 → 产物是 L1 块；`l1` 压 L1 区头部 → L2 块；`l2` 压 L2 区头部 → L3 块；`l3` 把整个 L3 区压成一块（唯一不写 `to` 的键）。
 - **`to` 只能从地图上抄**：`l0` 写轮号（`T19`），`l1` / `l2` 写该区从 1 起的块序号。写错就被拒，拒绝回执里带着刷新后的地图。
@@ -88,7 +96,7 @@ dsh plugin add "C:\path\to\dsh-ebbing-context"
 
 > ⚠️ `name` 只写目录、没写入口文件时，Loader 解析不到会**只写一行日志就放弃**，插件不会启动，界面只显示「未运行」。所以要么用 `dsh plugin add`，要么把 `name` 写成 `./index.js`。
 
-**卸载**：`dsh plugin remove dsh-ebbing-context` 之后还要做两步——删掉 profile 的 `cordis.patch.yml` 里本插件那一节（含你改过的 `config`；不删会每次启动打印一条指向缺失条目的警告），以及按需删除 `$DSH_HOME/logs/ebbing-context.log`（含 `.1`，卸载不会自动删）。若开启过 `presetSync`，正常停用/卸载会还原两个 preset 的覆盖行；直接删插件目录或离线卸载没有代码执行机会，需要手动删覆盖行或把 `auto` 改回。
+**卸载**：`dsh plugin remove dsh-ebbing-context` 之后还要做两步——删掉 profile 的 `cordis.patch.yml` 里本插件那一节（含你改过的 `config`；不删会每次启动打印一条指向缺失条目的警告），以及按需删除 `$DSH_HOME/logs/ebbing-context.log`（含 `.1`，卸载不会自动删）。若开启过 `presetSync`，正常停用/卸载会还原受管预设的覆盖行；直接删插件目录或离线卸载没有代码执行机会，需要手动删覆盖行或把 `auto` 改回。若状态仍有残留（部分失败、退役行保留或崩溃遗留），按需删除 `$DSH_HOME/logs/ebbing-context-state/preset-sync-*.json`、`.json.v2`、`.json.v2.bak`、`*.ec-tmp` 及 0.2.39 可能留下的 `*.json.<pid>.tmp`；这些文件可能含预设配置或凭据，卸载不会自动清理。
 
 ---
 
@@ -96,7 +104,7 @@ dsh plugin add "C:\path\to\dsh-ebbing-context"
 
 设置入口：**系统设置 → 「EC上下文设置」**（英文环境显示为 Ebbing Context），或**侧栏「插件」→ 找到 Ebbing Context → 行详情页**；两处编辑的是同一份配置，改哪边都一样。
 
-22 项，全部是普通配置项，保存在 profile 的 `cordis.patch.yml` 里：
+22 项可操作配置项，全部是普通配置项，保存在 profile 的 `cordis.patch.yml` 里：
 
 | 分组 | 项 |
 |---|---|
@@ -104,7 +112,9 @@ dsh plugin add "C:\path\to\dsh-ebbing-context"
 | 最小可压占比 | `minCompressPct.l1` / `minCompressPct.l2` / `minCompressPct.l3`（各层独立，默认 45，0 关闭该层） |
 | 单块上限 | `segment.l1` / `segment.l2` / `segment.l3` / `title.maxTokens` |
 | 提醒 | `notice.enabled` / `notice.growthTokens` / `notice.growthResetPct`（模型主动拒绝之后门槛重设到原额的百分比，默认 40）/ `notice.notifySubagents`（子代理是否也参与，默认开）/ `triggerPct` / `lineRepeatStepPct`（到线后按固定档位从提醒线起每多少个百分点一档，默认 5，0 关闭重复） |
-| 行为 | `keepTurns`（原文区至少留几轮）/ `presetSync`（可选：关闭标准/创造模式的原生自动压缩，默认关）/ `pruneFirst` / `foldCallRecord` / `requireSessionQuery` / `reservedTokens` |
+| 行为 | `keepTurns`（原文区至少留几轮）/ `presetSync`（可选：关闭受管官方预设的原生自动压缩，默认关）/ `pruneFirst`（默认开：仅自估 100% 时压缩前剪枝） / `foldCallRecord` / `requireSessionQuery` / `reservedTokens` |
+
+`pruneFirst` 默认开启：只有本插件自估总占用达到实际输入上限的 100% 时，显式压缩才在预演前剪本次要压缩区间里的旧工具结果；判定取执行压缩时的实时自估，含本次调用参数，可能高于刚才地图读数；等号触发。未到 100% 不查询剪枝服务、不先改历史。设为 `false` 可关闭这条主动剪枝；宿主自己的压力剪枝与溢出恢复不受影响。
 
 `keepTurns` 有一个运行时例外：当前占用达到总长线（`triggerPct`，默认 75%）时，插件临时按 0 生效，让最近几个已结束轮也进入可压范围；占用回到线下自动恢复配置值。只覆盖本次运行，不写回配置；当前轮永远不可压。
 
@@ -114,9 +124,9 @@ dsh plugin add "C:\path\to\dsh-ebbing-context"
 
 `keepTurns` 只接受 1–50 的整数；设置页里输入小数（例如 2.9）会在保存前直接报错，不会提交给宿主。
 
-**可选：关闭标准/创造模式的原生自动压缩**（`presetSync`，默认关）。开启后，插件在启动或预设重新加载时按 DSH 官方配置重建 `preset-standard` / `preset-cordis`，只额外把 `compaction-basic.auto` 设为 `false`；它镜像官方配置的**整份 config**，所以会覆盖你对这两个预设的所有手改（包括 `auto` 以外的字段），启动或预设重新加载时继续覆盖。自定义预设不受影响；**它只写这两个 preset 行，不碰其它 profile 行（例如 `llm-*`、顶层的 `skill-filesystem`）；如果某项写在这两个 preset 的 `config.plugins` 内部，它属于目标行，会被覆盖**。检测到 `<DSH_HOME>/cordis.patch.yml` 提到这两个 preset 行、或读不出这份 home patch 时，功能直接跳过、不写全局（`preset-sync-home-patch-unsupported` / `preset-sync-home-patch-unreadable`）；因此 home patch 存在时关闭开关也不会自动还原，需先处理 home patch 或手动删这两个 profile 覆盖行。关闭开关、停用/卸载会恢复开启本功能前的状态：原来没有覆盖就回到官方预设，原来已有覆盖就恢复原覆盖；开启期间的手改也会被这次还原覆盖。直接删插件目录或离线卸载不会执行还原。需要宿主提供 `configEditor`。运行中安装/重载本插件后，`presetSync` 需重启 DSH 才生效。
+**可选：关闭受管官方预设的原生自动压缩**（`presetSync`，默认关）。开启后，插件在启动或预设重新加载时按 DSH 官方配置镜像当前受管官方预设，只额外把 `compaction-basic.auto` 设为 `false`：合法 `profileContext.runtimeVersion` >=0.4.1 时为 `preset-standard`（传统模式，原标准；preset id 不变）与 `preset-ptc`（智能体模式，preset id 为 `ptc`）；0.4.0 线为 `preset-standard` + `preset-cordis` + `preset-ptc`；合法 <0.4.0 或版本缺失/非法时仍为 `preset-standard` + `preset-cordis`（不在 EC 尚不能工作的 PTC 上关闭原生自动压缩兜底）。它镜像官方配置的**整份 config**，所以会覆盖你对这些受管预设的所有手改（包括 `auto` 以外的字段），启动或预设重新加载时继续覆盖。自定义预设不受影响；**它只写受管 preset 行，不碰其它 profile 行（例如 `llm-*`、顶层的 `skill-filesystem`）；如果某项写在这些 preset 的 `config.plugins` 内部，它属于目标行，会被覆盖**。home patch 护栏检查当前受管目标行（还原时还检查仍存在、将还原的 prior 行）：0.4.1+ 检查 `preset-standard` 与 `preset-ptc`，残留的 `preset-cordis` 不再阻断；0.4.0 线检查三项；合法 <0.4.0 或版本未知仍检查旧双目标；读不出这份 home patch 时仍跳过、不写全局（`preset-sync-home-patch-unsupported` / `preset-sync-home-patch-unreadable`）；因此 home patch 存在时关闭开关也不会自动还原，需先处理 home patch 或手动删对应 profile 覆盖行。关闭开关、停用/卸载会恢复开启本功能前的状态：原来没有覆盖就回到官方预设，原来已有覆盖就恢复原覆盖；对真正持续托管（两文件改前基线一致且无待核验标记）的行，开启期间的手改会被这次还原覆盖。旧版重开只写子集旧文件或两份基线冲突时，相关行带 `verify`/`conflict` 标为待核验，不在预读阶段清理；冲突行在 `.v2` 的 `candidates` 保全全部不同基线（config/hadOverride/source/mirror），只有全部候选都有 mirror 且恰好一个匹配锁内 current 才自动恢复，否则保持 current、保留候选、记 `preset-sync-conflict-preserved` 并停止该行自动覆盖。待核验行即使已等于新目标也不会被写入或提前改写历史 mirror（缺少 mirror 不能重算冒充证据）：旧 mirror 真匹配才还原原 A，不匹配则以锁内 current 重新基线并在停用/重启后保留 B；单个待核验行 `restore` 不匹配时中止提交并保留当前配置（记 `preset-sync-primary-stale`）。旧路径只写确认安全的行（无 `verify`/`conflict`/`candidates`），所以缺行重试、退役或再次降级都不会让旧版重放待核验旧值。当前每行 `candidates` 最多保留 4 份（同基线去重），重复加载不增长；读取超限或需追加第 5 份时保留现有 `.v2`/旧路径与 current 原样、不写配置、不删候选，记 `preset-sync-candidates-overflow` 并停止该 profile 的自动写入，等待人工处理。状态写入用固定 `.ec-tmp`（不按 pid 累积）+ `fsync` + 原子 rename，覆盖主文件前把上一份有效主文件存为单一 `.v2.bak`；加载优先 `.v2`，主文件损坏/不可读或缺失时回退 `.bak` 或旧路径安全子集，并从备份补写修复；空 prior 清理不会复活旧备份。home 护栏先于任何清理/状态写回，临时缺行保留 prior。还原按行是否存在处理：当前配置中仍存在的 prior 行（不论是否还在当前目标集合中）照常还原；0.4.1+ 旧 prior 里已不存在的 `preset-cordis` 跳过并保留，`preset-standard` 与 `preset-ptc` 正常还原。直接删插件目录或离线卸载不会执行还原。需要宿主提供 `configEditor`。运行中安装/重载本插件后，`presetSync` 需重启 DSH 才生效。
 
-**例外**：PTC、极简、聊天模式，以及没有开启本插件所需 DSH 基础组件的自定义预设里，本插件不工作；这些预设**不要**关闭原生自动压缩，它是唯一的自动兜底。首次安装会弹一次说明，讲清默认关闭与覆盖行为，建议手动开启；该提示存在浏览器 localStorage，换浏览器或清缓存会再弹。
+**例外**：极简、聊天模式，以及没有开启本插件所需 DSH 基础组件、缺少会话读回工具或被外部 restriction 隐藏 EC 工具的自定义预设里，本插件不工作；这些预设**不要**关闭原生自动压缩，它是唯一的自动兜底。DSH 0.4.1 起默认的智能体模式（PTC）在宿主满足 PTC 直接注入条件时可用；`presetSync` 在 0.4.0 线及以后、宿主版本可读时也覆盖 PTC 预设，开启后即关闭其 `compaction-basic.auto`，不再需要手动关；在 `presetSync` 管理 PTC 的宿主上，若某个 PTC 会话因缺基础组件/缺读回/外部 restriction 而 no-op，但 `presetSync` 已开启，其官方 PTC 预设的 auto 也已关闭，需先解决该会话的限制或停用该开关；更早或版本未知时 PTC 不受管理，原生自动压缩仍可能开着。首次安装会弹一次说明，讲清默认关闭与覆盖行为，建议手动开启；该提示存在浏览器 localStorage，换浏览器或清缓存会再弹。
 
 ---
 
@@ -137,7 +147,7 @@ dsh plugin add "C:\path\to\dsh-ebbing-context"
 - **区占用是插件自估**：中文 1 字约 0.6 token、英文 1 字约 0.3 token，跟宿主计量通常只差几个百分点，但不是账单口径。
 - **并行工具调用不折叠**：同一条助手消息里有兄弟调用时不整段折（会删掉兄弟、留下孤儿返回），摘要正文会作为调用参数留在上下文里。
 - **折叠只在下一次请求前**：错过窗口的调用记录不折叠，原样保留。
-- **`presetSync` 是完整 preset 覆盖**：开启会覆盖标准/创造的手改；正常停用/卸载会还原，直接删目录/离线卸载不会。首次安装提示存在浏览器 `localStorage`，换浏览器或清缓存会再弹。
+- **`presetSync` 是完整 preset 覆盖**：开启会覆盖当前受管官方预设的手改；正常停用/卸载会还原，直接删目录/离线卸载不会。首次安装提示存在浏览器 `localStorage`，换浏览器或清缓存会再弹。
 - 子代理默认参与（可关）：它们同样会遇到已压缩的表层，没有轮次标记就会误读块覆盖了哪几轮。
 ---
 

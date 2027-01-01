@@ -120,6 +120,12 @@ check('DEFAULTS.presetSync 默认为 false（不改宿主 preset）', DEFAULTS.p
 accept('presetSync = false（默认）', { presetSync: false })
 accept('presetSync = true（用户手动开启）', { presetSync: true })
 reject('presetSync 写成字符串', { presetSync: 'yes' }, '应该是 true 或 false')
+// pruneFirst 默认开启：仅当本插件自估总占用达到实际输入上限 100% 时，显式压缩前
+// 才剪本次要压区间里的旧工具结果。false 可关闭；旧 profile 的两种值都必须能解析。
+check('DEFAULTS.pruneFirst 默认为 true（仅自估 100% 时触发）', DEFAULTS.pruneFirst === true)
+accept('pruneFirst = true（默认）', { pruneFirst: true })
+accept('pruneFirst = false（关闭主动剪枝）', { pruneFirst: false })
+reject('pruneFirst 仍须是布尔', { pruneFirst: 'yes' }, '应该是 true 或 false')
 // 0.1.11 的模板把 notifySubagents 写到了根上：装过那版的人不能因此启动即失败
 {
   const migrated = { notifySubagents: true }
@@ -193,8 +199,8 @@ reject('keepTurns 写成布尔', { keepTurns: true }, 'keepTurns')
 {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   const range = String(pkg.peerDependencies && pkg.peerDependencies['@deepseek-ai/dsh-llm'])
-  check('peer 兼容上限必须是已核对的 0.4.0-rc.2（不许 <0.4）',
-    range.endsWith('<=0.4.0-rc.2') && !/<0\.4(?![.\d])/.test(range), range)
+  check('peer 兼容上限必须是已核对的 0.4.1-alpha.2（不许 <0.4）',
+    range.endsWith('<=0.4.1-alpha.2') && !/<0\.4(?![.\d])/.test(range), range)
 }
 
 if (failed) {

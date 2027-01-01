@@ -427,9 +427,9 @@ check('按节点取消息能拿到那一条自己的消息', (exactZones.message
 }
 
 // 第八组：标记即锚点（回归修复）。标记是上下文里写死的轮号，边界以它为准。
-// 场景：T1 里某个节点被宿主机原位替换（pruneFirst 剪枝），拿到一个比 T2 起点更大的事件号，
+// 场景：T1 里某个节点被宿主机原位替换（宿主剪枝），拿到一个比 T2 起点更大的事件号，
 // 但位置仍在 T1 —— 按事件号算出来的交界会落到 T2 的「下一轮 T2」标记上，把 T1 的尾巴错算成 T2。
-// 以前的处理是报 outlineFault='marker' 停用整条对话，而触发它的正是我们自己的剪枝/压缩。
+// 以前的处理是报 outlineFault='marker' 停用整条对话，而触发它的正是宿主剪枝/我们的压缩。
 const mkLog = []
 mkLog[3] = { type: 'turn/start', data: { turn: 1 } }
 mkLog[7] = { type: 'turn/start', data: { turn: 2 } }

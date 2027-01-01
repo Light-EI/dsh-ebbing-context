@@ -34,9 +34,9 @@ window.__ModuleLoader__.load({
         // 放在页面最上方、不折叠——它比任何一个配置项都更容易把人坑到。
         // 不写死"改哪个文件"（配置入口随安装方式与预设而变），但要说清"关的是什么"，
         // 并直接给一句可以复制给助手/模型的话——用户不必自己去找配置文件。
-        note: `Ebbing Context 使用注意：「关闭标准/创造模式的原生自动压缩」默认关闭，本插件默认不改宿主配置。开启后，本插件启动或预设重新加载时会按 DSH 官方配置重建这两个预设，只额外关闭自动压缩（compaction-basic.auto）；你对这两个预设的所有手改（包括 auto 以外的字段）会在启动或预设重新加载时被覆盖。自定义预设不受影响；只写这两个 preset 行，不碰其它 profile 行（例如 llm-*、顶层的 skill-filesystem）。如果目标行被全局 home 配置覆盖（高级用法），本功能不支持；检测到会直接跳过，不会写全局；此时关闭开关也不会自动还原，需先处理 home patch。开启前先确认，否则不要开。
+        note: `Ebbing Context 使用注意：「关闭受管官方预设的原生自动压缩」默认关闭，本插件默认不改宿主配置。开启后，本插件启动或预设重新加载时会按 DSH 官方配置重建受管官方预设（0.4.1 起为「传统」与「智能体（PTC）」；0.4.0 线为「标准」「创造」「PTC」；更早或版本未知为「标准」「创造」，preset id 仍为 standard / ptc / cordis），只额外关闭自动压缩（compaction-basic.auto）；你对这些预设的所有手改（包括 auto 以外的字段）会在启动或预设重新加载时被覆盖。自定义预设不受影响；只写受管 preset 行，不碰其它 profile 行（例如 llm-*、顶层的 skill-filesystem）。如果目标行被全局 home 配置覆盖（高级用法），本功能不支持；检测到会直接跳过，不会写全局；此时关闭开关也不会自动还原，需先处理 home patch。开启前先确认，否则不要开。
 
-本插件依赖 DSH 的基础组件（工具注册面、系统提示组装、会话读回）才能工作。PTC、极简、聊天模式，以及没有开启这些基础组件的自定义预设，本插件不会工作；这些预设不要关闭原生自动压缩。关闭开关、停用或卸载本插件时，恢复开启本功能前这两个预设的配置：原来没有覆盖时回到官方预设，原来已有覆盖时恢复原覆盖；开启期间的手改也会被这次还原覆盖。直接删除插件目录或离线卸载时没有机会执行，需要手动改回。`,
+本插件依赖 DSH 的基础组件（工具注册面、系统提示组装、会话读回）才能工作。在支持的宿主上，DSH 0.4.1 起默认的智能体模式（PTC）也可用：插件不替换工具根，只在当前工具根上按会话临时加入 compress / context_map，关闭后按原样还原；插件保留原工具根已有的全部直接工具，把 compress / context_map 也作为可直接调用的工具，并把 EC 这两个工具从 PTC 程序的 SDK 绑定里隐藏；session_event_read 仍是 SDK 绑定。presetSync 在 0.4.0 线及以后、宿主版本可读时也管理 PTC 预设（0.4.1 起为「传统」与「智能体（PTC）」，0.4.0 线为「标准」「创造」「PTC」），开启后会一并关闭 PTC 预设的 compaction-basic.auto，不再需要手动关。聊天模式（complete persona）、极简，以及没有开启基础组件、缺少会话读回工具或被外部限制掉 EC 工具的会话，本插件不会工作；聊天、极简与自定义预设不要关闭原生自动压缩，在 presetSync 管理 PTC 的宿主上（0.4.0 线及以后且版本可读），PTC 若因这些条件 no-op 但已开启 presetSync，其官方预设的 auto 也已关闭，需先解决该会话的限制或停用该开关；更早或版本未知时 PTC 不受管理，原生自动压缩仍可能开着。关闭开关、停用或卸载本插件时，恢复开启本功能前受管预设的配置：原来没有覆盖时回到官方预设，原来已有覆盖时恢复原覆盖；开启期间的手改也会被这次还原覆盖。直接删除插件目录或离线卸载时没有机会执行，需要手动改回。`,
       },
       en: {
         title: 'Ebbing Context',
@@ -55,9 +55,9 @@ window.__ModuleLoader__.load({
         refused: 'The host rejected this save, so nothing was applied. A value may be out of the allowed range, or this field may not be settable this way.',
         failed: 'Save failed: ',
         invalid: 'These values were not submitted: ',
-        note: `Ebbing Context note: "Disable native auto-compaction in Standard/Creator" is off by default; this plugin does not change host configuration unless you enable it. When on, it rebuilds the Standard and Creator presets from the current DSH official configuration and only additionally turns off auto-compaction (compaction-basic.auto); all your edits to those two presets (including fields other than auto) are overwritten at startup or when the presets are reloaded. Custom presets are unaffected; only those two preset rows are written, and other profile rows (for example llm-* or the top-level skill-filesystem) are not touched. If the target row is overridden by a global home patch (advanced setup), this feature is unsupported; when detected it skips without writing globally; while the home patch is present, turning the option off does not restore either—handle the home patch first. Confirm before enabling.
+        note: `Ebbing Context note: "Disable native auto-compaction in managed official presets" is off by default; this plugin does not change host configuration unless you enable it. When on, it rebuilds the managed official presets from the current DSH official configuration (DSH 0.4.1+: Traditional and Agent Mode (PTC); DSH 0.4.0 line: Standard, Creator, and PTC; earlier or unknown version: Standard and Creator; preset ids remain standard / ptc / cordis) and only additionally turns off auto-compaction (compaction-basic.auto); all your edits to those presets (including fields other than auto) are overwritten at startup or when the presets are reloaded. Custom presets are unaffected; only managed preset rows are written, and other profile rows (for example llm-* or the top-level skill-filesystem) are not touched. If the target row is overridden by a global home patch (advanced setup), this feature is unsupported; when detected it skips without writing globally; while the home patch is present, turning the option off does not restore either—handle the home patch first. Confirm before enabling.
 
-This plugin needs DSH base components (tool registry, system-prompt assembly, session read-back) to work. It does not work in PTC, Chat, Minimal, or custom presets that do not enable those components; do not turn off native auto-compaction in those presets. Turning the option off, disabling, or uninstalling this plugin through DSH restores the configuration these two presets had before this feature was enabled: if there was no override, they return to the official presets; if there was an override, that override is restored; edits made while it was on are also rolled back by this restore. Deleting the plugin directory or uninstalling offline gives it no chance to restore, so you must revert manually.`,
+This plugin needs DSH base components (tool registry, system-prompt assembly, session read-back) to work. On supported hosts, Agent Mode (PTC), the default for new sessions in DSH 0.4.1+, also works: the plugin does not replace the tool root; it temporarily adds compress and context_map to the current root per session and restores the original methods when disabled, keeps every direct tool the original root already provides and exposes compress and context_map as additional directly callable tools, while hiding those two EC tools from the PTC program SDK bindings; session_event_read remains an SDK binding. presetSync also manages the PTC preset on the DSH 0.4.0 line and later when the host version is readable (Traditional and Agent Mode (PTC) on 0.4.1+; Standard, Creator, and PTC on the 0.4.0 line) and turns off PTC's compaction-basic.auto when enabled, so no manual step is needed. Chat (complete persona), Minimal, and sessions without the base components, without session read-back, or with EC tools restricted externally do not run this plugin; do not turn off native auto-compaction in Chat, Minimal, or custom presets, and on hosts where presetSync manages PTC (the 0.4.0 line and later with a readable version), if a PTC session is a no-op for one of those reasons while presetSync is on, the official PTC preset's auto setting is already off—resolve the session restriction or turn the option off first; on earlier or unknown versions PTC stays unmanaged, so native auto-compaction may still be on. Turning the option off, disabling, or uninstalling this plugin through DSH restores the configuration these managed presets had before this feature was enabled: if there was no override, they return to the official presets; if there was an override, that override is restored; edits made while it was on are also rolled back by this restore. Deleting the plugin directory or uninstalling offline gives it no chance to restore, so you must revert manually.`,
       },
     }
 
@@ -67,15 +67,15 @@ This plugin needs DSH base components (tool registry, system-prompt assembly, se
       zh: {
         title: 'Ebbing Context 已安装并启用',
         subtitle: '有一个可选设置，是否开启由你决定。',
-        optionName: '关闭标准/创造模式的原生自动压缩',
+        optionName: '关闭受管官方预设的原生自动压缩',
         optionTag: '开关默认关闭',
-        optionDesc: '为「标准」「创造」两个预设关掉 DSH 自带的自动压缩，避免它把分层摘要拍平。需要宿主提供 configEditor；没有时不会写入。如果目标行被全局 home 配置覆盖（高级用法），本功能不支持；检测到会直接跳过，不会写全局；此时关闭开关也不会自动还原，需先处理 home patch。开启前先确认。运行中安装/重载本插件后，presetSync 需重启 DSH 才生效。',
+        optionDesc: '为受管官方预设关掉 DSH 自带的自动压缩（0.4.1 起为「传统」与「智能体（PTC）」；0.4.0 线为「标准」「创造」「PTC」；更早或版本未知为「标准」「创造」，preset id 仍为 standard / ptc / cordis），避免它把分层摘要拍平。需要宿主提供 configEditor；没有时不会同步受管预设。如果目标行被全局 home 配置覆盖（高级用法），本功能不支持；检测到会直接跳过，不会写全局；此时关闭开关也不会自动还原，需先处理 home patch。开启前先确认。运行中安装/重载本插件后，presetSync 需重启 DSH 才生效。',
         items: [
           { lead: '默认关闭：', text: '安装插件不会改动 DSH 配置，只有你手动开启才会生效。' },
           {
             lead: '开启会覆盖手改：',
-            text: '开启后，插件按 DSH 官方配置重建「标准」「创造」两个预设，只关掉它们的自动压缩；',
-            emphasis: '你对这两个预设的所有手改（包括 auto 以外的字段）会在启动或预设重新加载时被覆盖。',
+            text: '开启后，插件按 DSH 官方配置重建受管官方预设，只关掉它们的自动压缩；',
+            emphasis: '你对这些预设的所有手改（包括 auto 以外的字段）会在启动或预设重新加载时被覆盖。',
           },
           {
             lead: '关闭会还原：',
@@ -90,15 +90,15 @@ This plugin needs DSH base components (tool registry, system-prompt assembly, se
       en: {
         title: 'Ebbing Context is installed and enabled',
         subtitle: 'There is one optional setting; it is up to you whether to turn it on.',
-        optionName: 'Disable native auto-compaction in Standard/Creator',
+        optionName: 'Disable native auto-compaction in managed official presets',
         optionTag: 'Switch off by default',
-        optionDesc: "Turns off DSH's built-in auto-compaction for the Standard and Creator presets, so it cannot flatten your layered summaries. Requires host configEditor; without it nothing is written. If the target row is overridden by a global home patch (advanced setup), this feature is unsupported; when detected it skips without writing globally; while the home patch is present, turning the option off does not restore either—handle the home patch first. Confirm before enabling. After installing/reloading the plugin at runtime, restart DSH before presetSync can take effect.",
+        optionDesc: "Turns off DSH's built-in auto-compaction for the managed official presets (DSH 0.4.1+: Traditional and Agent Mode (PTC); DSH 0.4.0 line: Standard, Creator, and PTC; earlier or unknown version: Standard and Creator; preset ids remain standard / ptc / cordis), so it cannot flatten your layered summaries. Requires host configEditor; without it no managed preset is synced. If the target row is overridden by a global home patch (advanced setup), this feature is unsupported; when detected it skips without writing globally; while the home patch is present, turning the option off does not restore either—handle the home patch first. Confirm before enabling. After installing/reloading the plugin at runtime, restart DSH before presetSync can take effect.",
         items: [
           { lead: 'Off by default: ', text: 'installing the plugin does not change any DSH configuration; it takes effect only if you turn it on.' },
           {
             lead: 'Turning it on overwrites your edits: ',
-            text: 'the plugin rebuilds the Standard and Creator presets from the official DSH configuration and only turns off their auto-compaction; ',
-            emphasis: 'all edits you made to those two presets (including fields other than auto) are overwritten at startup or when the presets are reloaded.',
+            text: 'the plugin rebuilds the managed official presets from the official DSH configuration and only turns off their auto-compaction; ',
+            emphasis: 'all edits you made to those presets (including fields other than auto) are overwritten at startup or when the presets are reloaded.',
           },
           {
             lead: 'Turning it off restores: ',
@@ -128,6 +128,159 @@ This plugin needs DSH base components (tool registry, system-prompt assembly, se
       } catch {
         /* localStorage 不可用时，本次页面会话内仍然可以关闭 */
       }
+    }
+
+    // 宿主侧把“开启失败”写回 false 后，开关会自然显示为关；这里只负责把这次
+    // 回退认出来并弹窗。pending 只存时间戳、保存所基于的 revision（最多再带格式
+    // 版本），不存错误文本或用户配置；成功开启时它在窗口过期后自然失效，用户手动
+    // 关闭则由保存回调主动清除。只有观察到比该基线更新的 revision，才把 false
+    // 当成保存之后的回退；旧时间戳或拿不到 revision 时不弹“已自动回退”的断言。
+    // 另一页手动关闭时还会写一条临时关闭标记（基于哪个 revision 关闭）：它只用于
+    // 压住更老基线的迟到开启成功回包，避免把用户的手动关闭误报成自动回退。
+    const PRESET_SYNC_ENABLE_PENDING_KEY = 'dsh-ebbing-context:preset-sync-enable-pending-v1'
+    const PRESET_SYNC_ENABLE_PENDING_VERSION = 2
+    const PRESET_SYNC_ENABLE_PENDING_MS = 60 * 1000
+    const PRESET_SYNC_MANUAL_CLOSE_KEY = 'dsh-ebbing-context:preset-sync-manual-close-v1'
+    const PRESET_SYNC_MANUAL_CLOSE_VERSION = 1
+    let presetSyncEnablePendingMemory = null
+    let presetSyncEnablePendingWriteFailed = false
+    const presetSyncEnablePendingListeners = new Set()
+    const notifyPresetSyncEnablePending = () => {
+      for (const listener of [...presetSyncEnablePendingListeners]) {
+        try { listener() } catch {}
+      }
+    }
+    const subscribePresetSyncEnablePending = (listener) => {
+      if (typeof listener !== 'function') return () => {}
+      presetSyncEnablePendingListeners.add(listener)
+      return () => presetSyncEnablePendingListeners.delete(listener)
+    }
+    const pendingRecordFresh = (record, now) => Boolean(record
+      && record.v === PRESET_SYNC_ENABLE_PENDING_VERSION
+      && Number.isFinite(record.at) && record.at > 0
+      && now - record.at >= 0 && now - record.at <= PRESET_SYNC_ENABLE_PENDING_MS)
+    const readPresetSyncEnablePending = () => {
+      const now = Date.now()
+      try {
+        const store = globalThis.localStorage
+        if (store) {
+          const raw = store.getItem(PRESET_SYNC_ENABLE_PENDING_KEY)
+          if (raw !== null) {
+            let record
+            try { record = JSON.parse(raw) } catch {}
+            if (pendingRecordFresh(record, now)) return record
+            try { store.removeItem(PRESET_SYNC_ENABLE_PENDING_KEY) } catch {}
+            presetSyncEnablePendingMemory = null
+            return null
+          }
+          // 存储健康且键明确不存在（例如另一页手动关闭清除了它）时，不得回退到本页旧内存。
+          if (!presetSyncEnablePendingWriteFailed) {
+            presetSyncEnablePendingMemory = null
+            return null
+          }
+        }
+      } catch { /* 只有读取失败才使用本页内存兜底 */ }
+      if (pendingRecordFresh(presetSyncEnablePendingMemory, now)) return presetSyncEnablePendingMemory
+      presetSyncEnablePendingMemory = null
+      return null
+    }
+    const readPresetSyncManualClose = () => {
+      const now = Date.now()
+      try {
+        const store = globalThis.localStorage
+        if (!store) return null
+        const raw = store.getItem(PRESET_SYNC_MANUAL_CLOSE_KEY)
+        if (raw === null) return null
+        let record
+        try { record = JSON.parse(raw) } catch {}
+        if (record && record.v === PRESET_SYNC_MANUAL_CLOSE_VERSION
+          && Number.isFinite(record.at) && record.at > 0
+          && Number.isFinite(record.revision)
+          && now - record.at >= 0 && now - record.at <= PRESET_SYNC_ENABLE_PENDING_MS) {
+          return record
+        }
+        try { store.removeItem(PRESET_SYNC_MANUAL_CLOSE_KEY) } catch {}
+      } catch {}
+      return null
+    }
+    const markPresetSyncManualClose = (revision) => {
+      if (!Number.isFinite(revision)) return
+      const record = {
+        v: PRESET_SYNC_MANUAL_CLOSE_VERSION,
+        at: Date.now(),
+        revision,
+      }
+      try {
+        const store = globalThis.localStorage
+        if (store) store.setItem(PRESET_SYNC_MANUAL_CLOSE_KEY, JSON.stringify(record))
+      } catch {}
+      notifyPresetSyncEnablePending()
+    }
+    const markPresetSyncEnablePending = (revision) => {
+      const manualClose = readPresetSyncManualClose()
+      if (manualClose && Number.isFinite(revision) && revision < manualClose.revision) return
+      const record = {
+        v: PRESET_SYNC_ENABLE_PENDING_VERSION,
+        at: Date.now(),
+        revision: Number.isFinite(revision) ? revision : null,
+      }
+      presetSyncEnablePendingMemory = record
+      try {
+        const store = globalThis.localStorage
+        if (store) {
+          store.setItem(PRESET_SYNC_ENABLE_PENDING_KEY, JSON.stringify(record))
+          presetSyncEnablePendingWriteFailed = false
+        }
+      } catch {
+        presetSyncEnablePendingWriteFailed = true
+      }
+      notifyPresetSyncEnablePending()
+    }
+    const clearPresetSyncEnablePending = () => {
+      presetSyncEnablePendingMemory = null
+      presetSyncEnablePendingWriteFailed = false
+      try {
+        const store = globalThis.localStorage
+        if (store) store.removeItem(PRESET_SYNC_ENABLE_PENDING_KEY)
+      } catch {}
+      notifyPresetSyncEnablePending()
+    }
+    const shouldShowPresetSyncEnableFailure = (snapshot) => {
+      const pending = readPresetSyncEnablePending()
+      if (!pending) return false
+      const manualClose = readPresetSyncManualClose()
+      if (manualClose && Number.isFinite(pending.revision) && pending.revision < manualClose.revision) return false
+      if (!(snapshot && snapshot.status === 'ready'
+        && snapshot.value && snapshot.value.presetSync === false)) return false
+      return Number.isFinite(pending.revision) && Number.isFinite(snapshot.revision)
+        && snapshot.revision > pending.revision
+    }
+
+    const PRESET_SYNC_FAILED = {
+      zh: {
+        title: '开启失败，开关已回到关闭',
+        subtitle: '未能确认受管官方预设的自动压缩已关闭，因此这个设置没有保持开启。',
+        body: '相关日志：DSH 日志中 ebbing-context 的 preset-sync-enable-failed、preset-sync-give-up，以及同次前序诊断（如 preset-sync-unavailable、preset-sync-candidates-overflow、preset-sync-prior-uncertain）。',
+        aiHint: '不想自己查的话，复制下面这段话让 AI 帮你排查并修复：',
+        aiPrompt: '我的 DSH 里 Ebbing Context 的 presetSync 开启失败，开关已被自动关回。请先查看 ebbing-context 日志（通常为 $DSH_HOME/logs/ebbing-context.log；建不了目录时会退到系统临时目录的 ebbing-context.log），读取 preset-sync-enable-failed、preset-sync-give-up 及同次前序事件（如 preset-sync-unavailable、preset-sync-candidates-overflow、preset-sync-prior-uncertain），按实际 reason 排查。可能原因包括 configEditor 不可用、受管官方预设行缺失、全局 home patch 覆盖、状态文件不可读或候选溢出、权限问题。若遇到全局覆盖、候选冲突、权限或原因不明，请先说明证据并保留状态文件，不要直接删除状态或修改全局配置。确认安全后修复当前 profile，再让我重新开启 presetSync；不要改无关配置。',
+        promptLabel: '排查提示词',
+        copyPrompt: '复制提示词',
+        copied: '已复制',
+        close: '知道了',
+        closeLabel: '关闭',
+      },
+      en: {
+        title: 'Could not turn it on — the switch is back off',
+        subtitle: 'The plugin could not confirm that auto-compaction in the managed official presets was disabled, so this setting did not stay on.',
+        body: 'Relevant log entries: preset-sync-enable-failed or preset-sync-give-up under ebbing-context in the DSH log, plus earlier diagnostics from the same attempt (such as preset-sync-unavailable, preset-sync-candidates-overflow, or preset-sync-prior-uncertain).',
+        aiHint: 'If you would rather not investigate yourself, copy this prompt to an AI assistant:',
+        aiPrompt: "Ebbing Context's presetSync failed to enable in my DSH and the switch was turned back off. First read the ebbing-context log (normally $DSH_HOME/logs/ebbing-context.log; if its directory cannot be created, the log falls back to ebbing-context.log in the system temp directory), including the preset-sync-enable-failed or preset-sync-give-up entries and earlier events from the same attempt (such as preset-sync-unavailable, preset-sync-candidates-overflow, preset-sync-prior-uncertain), and diagnose from the actual reason. Possible causes include configEditor being unavailable, a missing managed official preset row, a global home-patch override, an unreadable state file or candidate overflow, and permission problems. If a global override, candidate conflict, permission issue, or unclear reason is involved, report the evidence first and preserve the state files; do not delete state or modify global configuration directly. After confirming it is safe, fix the current profile so I can enable presetSync again; do not change unrelated configuration.",
+        promptLabel: 'Troubleshooting prompt',
+        copyPrompt: 'Copy prompt',
+        copied: 'Copied',
+        close: 'Got it',
+        closeLabel: 'Close',
+      },
     }
 
     // 设置面板里的标题跟宿主语言走：中文「EC上下文设置」、英文「Ebbing Context」。
@@ -231,9 +384,9 @@ This plugin needs DSH base components (tool registry, system-prompt assembly, se
         detailEn: 'The last N turns the raw region must keep: compress l0 can only write up to "current turn − 1 − N". The current turn can never be compressed; this buffer keeps the most recent turns intact so raw text does not have to be fetched back by event number right after a compaction. When current usage reaches the total-length line (triggerPct, default 75%), the runtime temporarily uses 0 (without writing back to config) and restores the configured value once usage drops below the line.',
       },
       {
-        group: '行为', groupEn: 'Behavior', label: '剪大工具返回', labelEn: 'Prune large tool results', path: ['pruneFirst'], kind: 'boolean',
-        detail: '把超大的工具返回剪短，别让它们白占上下文。宿主的 toolResultPruner 是全局服务：任何工具返回只要超过 8192 字符，就把中间挖掉、只留开头 4096 与结尾 1024，并插一句「[... tool result middle pruned ...]」，对所有工具一视同仁（本插件 compress 自己那条返回也一样）。它只动工具返回，不动模型写的摘要、也不动压缩块——块是 user/message，不是 tool/result，所以摘要剪不到；被剪的中间那段的原文仍在会话日志里，可按事件号取回。宿主原本把它当「压缩的前置步骤」：只有它的自动压缩要动手时才叫。关掉宿主自动压缩后，改由本插件在每次压缩前叫一次——不压缩就不剪，模型正在用的内容不会被提前改写。关掉这个开关就完全不剪，原文原样留着。',
-        detailEn: 'Shorten oversized tool results so they do not take up space for nothing. The host\'s toolResultPruner is a global service: any tool result over 8192 characters has its middle cut out, keeping the first 4096 and last 1024, with "[... tool result middle pruned ...]" inserted — for all tools alike (including this plugin\'s own compress return). It only touches tool results, never model-written summaries or compressed blocks (blocks are user/message, not tool/result, so summaries are never pruned); the pruned middle stays in the session log and is retrievable by event number. The host originally called it as a "pre-step of compaction", only when its own auto-compaction was about to act. With host auto-compaction off, this plugin calls it once before each compression — no compression, no pruning, so content the model is using is not rewritten early. Turn this switch off to disable pruning entirely; raw text stays as is.',
+        group: '行为', groupEn: 'Behavior', label: '自估满 100% 时压缩前剪枝', labelEn: 'Prune before compaction at 100% self-estimate', path: ['pruneFirst'], kind: 'boolean',
+        detail: '默认开启。只有本插件自估的上下文总占用（系统头 + 各层 + 原文，使用地图同一把估算尺）达到实际输入上限的 100% 时，显式压缩才会在预演前调用宿主的工具结果剪枝服务，并且只剪本次要压缩区间里的旧工具结果；不剪当前轮、未选中的旧轮或摘要块。判定以执行压缩时的实时自估为准，包含本次调用参数，可能高于刚才的地图读数；等号也触发。宿主剪枝服务优先用当前 agent 预设的实例（旧宿主或取不到时回退全局），默认挖掉超过 8,192 字符单条结果的中间，原文仍在会话日志里可按事件号取回。达到 100% 前不会因这条开关改历史；若先剪后预演仍失败或中途抛错，回执会说明已剪短或可能已剪短，不能再说没有改动会话记录。关闭此开关只停本插件的主动剪枝，宿主自己的压力剪枝与溢出恢复仍可能处理上下文。',
+        detailEn: 'On by default. Only when this plugin\'s self-estimated total context usage (system head + all layers + raw text, using the same estimator as the map) reaches 100% of the actual input limit does explicit compaction call the host\'s tool-result pruning service before preflight. The check uses the live self-estimate at the moment compaction executes, including this call\'s arguments, so it can exceed the map reading shown just before; equality also triggers. It prunes only old tool results inside the ranges this compression will cover; never the current turn, unselected old turns, or summary blocks. The host pruning service is taken from the current agent preset when available (falling back to the global service on older hosts or when unavailable); by default it cuts the middle of individual tool results longer than 8,192 characters, and the raw text remains retrievable by event number from the session log. Below 100% this option does not rewrite history. If preflight still fails after pruning, or pruning throws mid-way, the receipt reports what was shortened or that shortening may have occurred; it will not claim the session record was untouched. Turning this switch off stops only this plugin\'s active pruning; the host\'s own pressure pruning and overflow recovery may still handle context.',
       },
       {
         group: '行为', groupEn: 'Behavior', label: '折叠压缩调用记录', labelEn: 'Fold compaction call records', path: ['foldCallRecord'], kind: 'boolean',
@@ -241,9 +394,9 @@ This plugin needs DSH base components (tool registry, system-prompt assembly, se
         detailEn: 'After a successful compaction, fold "this compress call + its return" into one short note (saying it was called, succeeded, and what was compressed). The summary body is already at the top as a block, so the copy in the call arguments is pure duplication. The host does not allow rewriting assistant messages, and deleting only the call would leave an orphan result, so the pair is replaced as a whole with one user message before the next request — at the cost of not seeing that call\'s full return.',
       },
       {
-        group: '行为', groupEn: 'Behavior', label: '关闭标准/创造模式的原生自动压缩', labelEn: 'Disable native auto-compaction in Standard/Creator', path: ['presetSync'], kind: 'boolean',
-        detail: '默认关闭。开启后，本插件会在启动或预设重新加载时按 DSH 官方配置重建「标准」和「创造」两个预设，只额外关闭它们的自动压缩（compaction-basic.auto）；这会覆盖你对这两个预设的所有手改（包括 auto 以外的字段）。自定义预设不受影响；只写这两个 preset 行，不碰其它 profile 行（例如 llm-*、顶层的 skill-filesystem）。如果目标行被全局 home 配置覆盖（高级用法），本功能不支持；检测到会直接跳过，不会写全局；此时关闭开关也不会自动还原，需先处理 home patch。开启前先确认，否则不要开。关闭开关、停用或卸载本插件时恢复开启本功能前这两个预设的配置：原来没有覆盖时回到官方预设，原来已有覆盖时恢复原覆盖；开启期间的手改也会被这次还原覆盖。直接删除插件目录或离线卸载不会执行还原。需要宿主提供 configEditor；没有时不会写入。运行中安装/重载本插件后，presetSync 需重启 DSH 才生效。',
-        detailEn: 'Off by default. When on, the plugin rebuilds the Standard and Creator presets from the current DSH official configuration at startup or when the presets are reloaded and only additionally turns off their auto-compaction (compaction-basic.auto); this overwrites all your edits to those two presets (including fields other than auto). Custom presets are unaffected; only those two preset rows are written, and other profile rows (for example `llm-*` or the top-level `skill-filesystem`) are not touched. If the target row is overridden by a global home patch (advanced setup), this feature is unsupported; when detected it skips without writing globally; while the home patch is present, turning the option off does not restore either—handle the home patch first. Confirm before enabling. Turning the option off, disabling, or uninstalling through DSH restores the configuration these two presets had before this feature was enabled: if there was no override, they return to the official presets; if there was an override, that override is restored; edits made while it was on are also rolled back by this restore. Deleting the plugin directory or uninstalling offline cannot run the restore. Requires the host configEditor; without it, nothing is written. After installing/reloading the plugin at runtime, restart DSH before presetSync can take effect.',
+        group: '行为', groupEn: 'Behavior', label: '关闭受管官方预设的原生自动压缩', labelEn: 'Disable native auto-compaction in managed official presets', path: ['presetSync'], kind: 'boolean',
+        detail: '默认关闭。开启后，本插件会在启动或预设重新加载时按 DSH 官方配置重建受管官方预设（0.4.1 起为「传统」与「智能体（PTC）」；0.4.0 线为「标准」「创造」「PTC」；更早或版本未知为「标准」「创造」，preset id 仍为 standard / ptc / cordis），只额外关闭它们的自动压缩（compaction-basic.auto）；这会覆盖你对这些预设的所有手改（包括 auto 以外的字段）。自定义预设不受影响；只写受管 preset 行，不碰其它 profile 行（例如 llm-*、顶层的 skill-filesystem）。如果目标行被全局 home 配置覆盖（高级用法），本功能不支持；检测到会直接跳过，不会写全局；此时关闭开关也不会自动还原，需先处理 home patch。开启前先确认，否则不要开。关闭开关、停用或卸载本插件时恢复开启本功能前受管预设的配置：原来没有覆盖时回到官方预设，原来已有覆盖时恢复原覆盖；开启期间的手改也会被这次还原覆盖。直接删除插件目录或离线卸载不会执行还原。需要宿主提供 configEditor 才能同步受管预设；没有时不会写预设行。开启未能生效时（包括缺少 configEditor、目标行缺失、home 护栏、状态文件不可读或无法确认写入），插件会尝试把开关写回关闭；本次浏览器保存后约一分钟内若观察到宿主配置确实回到关闭（revision 比保存基线新），会弹出提示并给出可复制给 AI 的简短排查提示词。启动时发现失败、宿主没有可用的配置写口或写回失败时，只留在日志里，不能保证开关显示为关。运行中安装/重载本插件后，presetSync 需重启 DSH 才生效。',
+        detailEn: 'Off by default. When on, the plugin rebuilds the managed official presets from the current DSH official configuration (DSH 0.4.1+: Traditional and Agent Mode (PTC); DSH 0.4.0 line: Standard, Creator, and PTC; earlier or unknown version: Standard and Creator; preset ids remain standard / ptc / cordis) at startup or when the presets are reloaded and only additionally turns off their auto-compaction (compaction-basic.auto); this overwrites all your edits to those presets (including fields other than auto). Custom presets are unaffected; only managed preset rows are written, and other profile rows (for example `llm-*` or the top-level `skill-filesystem`) are not touched. If the target row is overridden by a global home patch (advanced setup), this feature is unsupported; when detected it skips without writing globally; while the home patch is present, turning the option off does not restore either—handle the home patch first. Confirm before enabling. Turning the option off, disabling, or uninstalling through DSH restores the configuration these managed presets had before this feature was enabled: if there was no override, they return to the official presets; if there was an override, that override is restored; edits made while it was on are also rolled back by this restore. Deleting the plugin directory or uninstalling offline cannot run the restore. Requires the host configEditor to sync managed presets; without it, no preset row is written. If enabling cannot take effect or be verified (including a missing configEditor, a missing target row, the home-patch guard, an unreadable state file, or an unconfirmed write), the plugin attempts to write the switch back to off; if it observes within about one minute after a browser save that the host configuration actually returned to off (at a revision newer than the save baseline), it shows a popup with a short, copyable prompt for asking an AI assistant to diagnose and fix it. Failures discovered at startup, or a host with no usable configuration write port or a failed write-back, stay only in the log; the switch is not guaranteed to display off. After installing/reloading the plugin at runtime, restart DSH before presetSync can take effect.',
       },
       {
         group: '行为', groupEn: 'Behavior', label: '要求可取回原文', labelEn: 'Require raw-text retrieval', path: ['requireSessionQuery'], kind: 'boolean',
@@ -427,6 +580,121 @@ This plugin needs DSH base components (tool registry, system-prompt assembly, se
       border: '1px solid transparent',
       borderRadius: 'var(--dsw-radius-md, 8px)', cursor: 'pointer',
     }
+    const introPromptStyle = {
+      margin: '8px 0 4px', padding: '10px 12px',
+      border: '0.5px solid var(--dsw-alias-border-l3, rgba(128, 128, 128, 0.3))',
+      borderRadius: 'var(--dsw-radius-md, 8px)',
+      background: 'var(--dsw-alias-interactive-bg-hover, rgba(128, 128, 128, 0.08))',
+      color: 'var(--dsw-alias-label-primary, CanvasText)',
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+      fontSize: '12px', lineHeight: '19px',
+      whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', userSelect: 'text',
+    }
+    const failureCardStyle = {
+      ...introCardStyle,
+      width: 'min(600px, 100%)',
+      boxSizing: 'border-box',
+      border: '1px solid var(--dsw-alias-border-l3, rgba(128, 128, 128, 0.26))',
+    }
+    const failureHeaderStyle = {
+      flex: '0 0 auto', display: 'flex', alignItems: 'flex-start', gap: '12px',
+      padding: '20px 18px 16px 22px',
+      background: 'color-mix(in srgb, var(--dsw-alias-state-error-primary, #d33) 7%, transparent)',
+      borderBottom: '1px solid var(--dsw-alias-border-l3, rgba(128, 128, 128, 0.24))',
+    }
+    const failureIconStyle = {
+      flex: '0 0 auto', width: '34px', height: '34px', marginTop: '2px',
+      display: 'flex', alignItems: 'center', justifyContent: 'center',
+      borderRadius: '50%',
+      border: '1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary, #d33) 30%, transparent)',
+      background: 'color-mix(in srgb, var(--dsw-alias-state-error-primary, #d33) 12%, transparent)',
+      color: 'var(--dsw-alias-state-error-primary, #b3261e)',
+      fontSize: '18px', fontWeight: 700, lineHeight: 1,
+    }
+    const failureTitleBlockStyle = { flex: '1 1 auto', minWidth: 0 }
+    const failureTitleStyle = {
+      margin: 0,
+      fontSize: 'calc(var(--dsh-content-font-size, 14px) + 3px)',
+      lineHeight: '24px', fontWeight: 600,
+      color: 'var(--dsw-alias-label-primary, CanvasText)',
+    }
+    const failureSubtitleStyle = {
+      margin: '6px 0 0',
+      color: 'var(--dsw-alias-label-secondary, CanvasText)',
+      fontSize: 'var(--dsh-content-font-size, 14px)', lineHeight: '21px',
+    }
+    const failureCloseStyle = {
+      flex: '0 0 auto', width: '30px', height: '30px', padding: 0, marginTop: '-2px',
+      display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+      border: '1px solid transparent',
+      borderRadius: 'var(--dsw-radius-sm, 8px)', background: 'transparent',
+      color: 'var(--dsw-alias-label-tertiary, currentColor)',
+      fontFamily: 'inherit', fontSize: '20px', lineHeight: 1, cursor: 'pointer',
+    }
+    const failureBodyStyle = {
+      flex: '1 1 auto', minHeight: 0, overflowY: 'auto',
+      overscrollBehavior: 'contain', padding: '16px 22px',
+      display: 'flex', flexDirection: 'column', gap: '14px',
+    }
+    const failureNoteBoxStyle = {
+      padding: '10px 12px',
+      borderRadius: 'var(--dsw-radius-md, 10px)',
+      border: '1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary, #d33) 18%, transparent)',
+      borderLeft: '3px solid var(--dsw-alias-state-error-primary, #d33)',
+      background: 'color-mix(in srgb, var(--dsw-alias-state-error-primary, #d33) 6%, transparent)',
+    }
+    const failureNoteStyle = {
+      margin: 0,
+      color: 'var(--dsw-alias-label-secondary, currentColor)',
+      fontSize: 'var(--dsh-content-font-size-secondary, 13px)', lineHeight: '21px',
+    }
+    const failurePromptSectionStyle = {
+      display: 'flex', flexDirection: 'column', gap: '8px', minWidth: 0,
+    }
+    const failureAiHintStyle = {
+      margin: 0,
+      color: 'var(--dsw-alias-label-secondary, currentColor)',
+      fontSize: 'var(--dsh-content-font-size-secondary, 13px)', lineHeight: '20px', fontWeight: 500,
+    }
+    const failurePromptCardStyle = {
+      minWidth: 0, overflow: 'hidden',
+      border: '1px solid var(--dsw-alias-border-l3, rgba(128, 128, 128, 0.28))',
+      borderRadius: 'var(--dsw-radius-lg, 12px)',
+      background: 'var(--dsw-alias-bg-layer-3, rgba(128, 128, 128, 0.07))',
+    }
+    const failurePromptHeadStyle = {
+      display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px',
+      padding: '8px 10px 8px 12px',
+      borderBottom: '1px solid var(--dsw-alias-border-l3, rgba(128, 128, 128, 0.2))',
+    }
+    const failurePromptLabelStyle = {
+      minWidth: 0,
+      color: 'var(--dsw-alias-label-secondary, CanvasText)',
+      fontSize: '12px', lineHeight: '18px', fontWeight: 600, letterSpacing: '0.02em',
+    }
+    const failureCopyStyle = {
+      flex: '0 0 auto', minHeight: '28px', padding: '0 10px',
+      display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+      color: 'var(--dsw-alias-label-primary, CanvasText)',
+      background: 'var(--dsw-alias-bg-layer-2, Canvas)',
+      border: '1px solid var(--dsw-alias-border-l3, rgba(128, 128, 128, 0.3))',
+      borderRadius: 'var(--dsw-radius-sm, 8px)',
+      fontFamily: 'inherit', fontSize: '12px', lineHeight: '18px', fontWeight: 600,
+      cursor: 'pointer', whiteSpace: 'nowrap',
+    }
+    const failurePromptStyle = {
+      margin: 0, padding: '12px 14px',
+      color: 'var(--dsw-alias-label-primary, CanvasText)',
+      fontFamily: 'var(--dsh-font-family-code, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace)',
+      fontSize: '12px', lineHeight: '19px',
+      whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', userSelect: 'text',
+    }
+    const failureFooterStyle = {
+      flex: '0 0 auto', display: 'flex', alignItems: 'center', justifyContent: 'flex-end',
+      gap: '10px', padding: '14px 22px 18px',
+      borderTop: '1px solid var(--dsw-alias-border-l3, rgba(128, 128, 128, 0.22))',
+    }
+    const failurePrimaryStyle = { ...introPrimaryStyle, minWidth: '88px' }
 
     function ConfigPage(props) {
       const { view, form } = props
@@ -545,9 +813,18 @@ This plugin needs DSH base components (tool registry, system-prompt assembly, se
         }
 
         setBusy(true)
+        const presetSyncOp = ops.find((op) => op
+          && op.path && op.path.length === 1 && op.path[0] === 'presetSync')
+        // 先清再来提交关闭：宿主在 mutate 返回前就可能把新快照推给 overlay，
+        // 等到 await 之后再清会把手动关闭误认成“开启失败后的回退”。
+        if (presetSyncOp && presetSyncOp.value === false) {
+          clearPresetSyncEnablePending()
+          markPresetSyncManualClose(revision)
+        }
         try {
           const ok = await form.mutate(ops, revision)
           if (ok) {
+            if (presetSyncOp && presetSyncOp.value === true) markPresetSyncEnablePending(revision)
             setDraft({})
             setBanner({ kind: 'ok', zh: TEXT.zh.saved, en: TEXT.en.saved })
           } else {
@@ -807,6 +1084,212 @@ This plugin needs DSH base components (tool registry, system-prompt assembly, se
             id: 'ebbing-context-preset-sync-intro',
             order: 95,
           }, PresetSyncIntro)), 'ebbing-context: preset sync intro')
+
+          function PresetSyncFailedNotice() {
+            const [failure, setFailure] = useState(
+              () => shouldShowPresetSyncEnableFailure(formController.getSnapshot()),
+            )
+            const [copied, setCopied] = useState(false)
+            const dialogRef = useRef(null)
+            const promptRef = useRef(null)
+            const copyTimerRef = useRef(null)
+            const copySessionRef = useRef(0)
+            useEffect(() => {
+              const check = () => {
+                if (!shouldShowPresetSyncEnableFailure(formController.getSnapshot())) return
+                clearPresetSyncEnablePending()
+                setFailure(true)
+              }
+              check()
+              const unsubscribeForm = formController.subscribe(check)
+              const unsubscribePending = subscribePresetSyncEnablePending(check)
+              const win = typeof window !== 'undefined' ? window : null
+              const onStorage = (event) => {
+                if (!event || event.key === PRESET_SYNC_ENABLE_PENDING_KEY) check()
+              }
+              if (win && typeof win.addEventListener === 'function') win.addEventListener('storage', onStorage)
+              return () => {
+                unsubscribeForm()
+                unsubscribePending()
+                if (win && typeof win.removeEventListener === 'function') win.removeEventListener('storage', onStorage)
+              }
+            }, [])
+            useEffect(() => {
+              if (!failure || typeof document === 'undefined') return undefined
+              const root = document.documentElement
+              const previousOverflow = root.style.overflow
+              const previousFocus = document.activeElement
+              root.style.overflow = 'hidden'
+              const onKey = (event) => {
+                if (event.key === 'Escape') {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  setFailure(false)
+                  return
+                }
+                if (event.key !== 'Tab') return
+                const dialog = dialogRef.current
+                if (!dialog) return
+                const nodes = dialog.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')
+                if (!nodes.length) return
+                const first = nodes[0]
+                const last = nodes[nodes.length - 1]
+                const active = document.activeElement
+                if (!dialog.contains(active)) {
+                  event.preventDefault()
+                  ;(event.shiftKey ? last : first).focus()
+                  return
+                }
+                if (event.shiftKey && active === first) {
+                  event.preventDefault()
+                  last.focus()
+                } else if (!event.shiftKey && active === last) {
+                  event.preventDefault()
+                  first.focus()
+                }
+              }
+              document.addEventListener('keydown', onKey, true)
+              return () => {
+                document.removeEventListener('keydown', onKey, true)
+                root.style.overflow = previousOverflow
+                if (previousFocus && typeof previousFocus.focus === 'function' && document.contains(previousFocus)) {
+                  previousFocus.focus()
+                }
+              }
+            }, [failure])
+            useEffect(() => {
+              copySessionRef.current += 1
+              if (copyTimerRef.current) {
+                clearTimeout(copyTimerRef.current)
+                copyTimerRef.current = null
+              }
+              setCopied(false)
+              return () => {
+                copySessionRef.current += 1
+                if (copyTimerRef.current) {
+                  clearTimeout(copyTimerRef.current)
+                  copyTimerRef.current = null
+                }
+              }
+            }, [failure])
+            if (!failure) return null
+            const t = activeLocale().startsWith('zh') ? PRESET_SYNC_FAILED.zh : PRESET_SYNC_FAILED.en
+            const copyPrompt = () => {
+              const session = copySessionRef.current
+              const selectPromptText = () => {
+                if (session !== copySessionRef.current) return
+                const pre = promptRef.current
+                if (!pre || typeof window === 'undefined' || typeof document === 'undefined') return
+                try {
+                  const selection = window.getSelection()
+                  if (!selection) return
+                  const range = document.createRange()
+                  range.selectNodeContents(pre)
+                  selection.removeAllRanges()
+                  selection.addRange(range)
+                } catch {}
+              }
+              const markCopied = () => {
+                if (session !== copySessionRef.current) return
+                setCopied(true)
+                if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+                copyTimerRef.current = setTimeout(() => {
+                  if (session !== copySessionRef.current) return
+                  copyTimerRef.current = null
+                  setCopied(false)
+                }, 1800)
+              }
+              try {
+                const clipboard = typeof navigator !== 'undefined' && navigator.clipboard
+                if (clipboard && typeof clipboard.writeText === 'function') {
+                  const pending = clipboard.writeText(t.aiPrompt)
+                  if (pending && typeof pending.then === 'function') {
+                    pending.then(markCopied, selectPromptText)
+                    return
+                  }
+                  markCopied()
+                  return
+                }
+              } catch {}
+              selectPromptText()
+            }
+            return h('div', {
+              style: introOverlayStyle,
+              onClick: (event) => { if (event.target === event.currentTarget) setFailure(false) },
+            },
+            h('div', {
+              id: 'ebbing-context-preset-sync-failed-dialog',
+              ref: dialogRef,
+              style: failureCardStyle,
+              role: 'dialog',
+              'aria-modal': 'true',
+              'aria-labelledby': 'ebbing-context-preset-sync-failed-title',
+              'aria-describedby': 'ebbing-context-preset-sync-failed-subtitle ebbing-context-preset-sync-failed-body ebbing-context-preset-sync-failed-prompt',
+            },
+            h('div', { style: failureHeaderStyle },
+              h('span', { style: failureIconStyle, 'aria-hidden': 'true' }, '!'),
+              h('div', { style: failureTitleBlockStyle },
+                h('h2', {
+                  style: failureTitleStyle,
+                  id: 'ebbing-context-preset-sync-failed-title',
+                }, t.title),
+                h('p', {
+                  style: failureSubtitleStyle,
+                  id: 'ebbing-context-preset-sync-failed-subtitle',
+                }, t.subtitle),
+              ),
+              h('button', {
+                type: 'button',
+                style: failureCloseStyle,
+                'aria-label': t.closeLabel,
+                onClick: () => setFailure(false),
+              }, '×'),
+            ),
+            h('div', { style: failureBodyStyle },
+              h('div', { style: failureNoteBoxStyle },
+                h('p', {
+                  style: failureNoteStyle,
+                  id: 'ebbing-context-preset-sync-failed-body',
+                }, t.body),
+              ),
+              h('div', { style: failurePromptSectionStyle },
+                h('p', {
+                  style: failureAiHintStyle,
+                }, t.aiHint),
+                h('div', { style: failurePromptCardStyle },
+                  h('div', { style: failurePromptHeadStyle },
+                    h('span', { style: failurePromptLabelStyle }, t.promptLabel),
+                    h('button', {
+                      type: 'button',
+                      style: failureCopyStyle,
+                      'aria-live': 'polite',
+                      onClick: copyPrompt,
+                    }, copied ? t.copied : t.copyPrompt),
+                  ),
+                  h('pre', {
+                    ref: promptRef,
+                    style: failurePromptStyle,
+                    id: 'ebbing-context-preset-sync-failed-prompt',
+                  }, t.aiPrompt),
+                ),
+              ),
+            ),
+            h('div', { style: failureFooterStyle },
+              h('button', {
+                type: 'button',
+                style: failurePrimaryStyle,
+                autoFocus: true,
+                onClick: () => setFailure(false),
+              }, t.close),
+            ),
+            ))
+          }
+
+          scope.effect(() => scope.slots.inject('shell.overlay', () => scope.slots.register({
+            name: 'shell.overlay',
+            id: 'ebbing-context-preset-sync-failed',
+            order: 96,
+          }, PresetSyncFailedNotice)), 'ebbing-context: preset sync failed notice')
 
           function SettingsPage() {
             const [snap, setSnap] = useState(() => formController.getSnapshot())

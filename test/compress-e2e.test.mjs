@@ -4,7 +4,7 @@
 //
 // 被测：plugin/lib/compress.js 的 runCompress(ctx, agent, args, config, log)。
 // 它走完整条链：查会话 → 格式校验 → 并发检查 → 许可证 → 未闭合事务预检 →
-// 剪枝 → 读表层算区间 → 整批预演 → 落盘（四条事件）→ 回执。
+// 读表层算区间 → 整批预演 → 落盘（四条事件）→ 回执。
 //
 // 假宿主约定（照 plugin/test/prestep.test.mjs 的 fakeCtx / fakeSession 风格）：
 //   · session.log 是稀疏数组，log[seq] = event（seq 从 1 起，log[0] 留洞）；
@@ -24,9 +24,10 @@
 //   5 未闭合事务预检
 //   6 并发第二个 compress 被拒
 
-import { apply, RECEIPT_CONTINUE_LINE, RECEIPT_STOP_LINE } from '../index.js'
+import { apply, receiptLines, RECEIPT_CONTINUE_LINE, RECEIPT_STOP_LINE } from '../index.js'
 import { runCompress } from '../lib/compress.js'
 import { minCompressState, parseHeader, readZones, openCompaction } from '../lib/blocks.js'
+import { selfUsageOf } from '../lib/map.js'
 import { issue } from '../lib/license.js'
 import { DEFAULTS } from '../lib/config.js'
 import { messageTokens } from '../lib/tokens.js'
@@ -238,6 +239,14 @@ function rawTwoTurns(lenA) {
   return s
 }
 
+function rawThreeTurns() {
+  const s = rawTwoTurns(400)
+  s.seed.turnStart(3)
+  s.seed.node('user/message', userText(W(120)))
+  s.seed.node('assistant/message', { message: asstText(W(120)) })
+  return s
+}
+
 // 布局B：系统头 + 两块 L1 + 两个原文轮（3 轮）。
 // 表层 = [2,3,4,6,7,9,10]，currentTurn = 3；keepTurns 0 时可压原文 = 第 2 轮 = [6,7]。
 function blocksPlusRaw() {
@@ -343,7 +352,8 @@ async function case1() {
 
   check('1m · 回执 compactionId 与事件一致', !!(r0 && ids[0] && r0.compactionId === ids[0]), show(r0))
 
-  check('1n · prunedChars === 0（没注册剪枝器）', !!(result && result.prunedChars === 0), show(result && result.prunedChars))
+  check('1n · 未达自估 100% 时显式压缩报告零剪枝副作用',
+    !!(result && result.prunedChars === 0 && result.pruneUncertain === false), show(result))
 
 
   // 默认路径（requireSessionQuery 未关）必须在块尾点名会话搜索工具：
@@ -387,7 +397,7 @@ async function case2() {
   check('2a · 整批预演失败：ok === false 且 0 事件写入',
     !!(result && result.ok === false && session.appends.length === 0), show(result))
 
-  check('2b · 原因说明是预演拦下整批（一个字都没写）',
+  check('2b · 原因说明是预演拦下整批（未写入分层摘要）',
     typeof (result && result.reason) === 'string' && result.reason.includes('整批预演'),
     result && result.reason)
 
@@ -1692,8 +1702,8 @@ async function case37() {
 }
 await runCase('用例37 最小可压占比不影响 L0', case37)
 
-// 用例38：pruneFirst 不能先于最小可压占比的门槛检查；会被门槛拒绝的调用
-// 不得先调用宿主工具结果剪枝，改过上下文再返回拒绝。通过门槛后仍照常剪。
+// 用例38：自估未到实际输入上限 100% 时显式压缩不调用宿主工具结果剪枝；门槛拒绝不改上下文，
+// 通过门槛后也直接按原区间预演与压缩。
 async function case38() {
   const gateUnder = { usage: { ratio: 0.2, used: 2000, budget: 10000 }, window: 10000 }
   const args = { l1: { title: '压 L1', summary: W(80, '压'), to: '1' } }
@@ -1720,7 +1730,7 @@ async function case38() {
   check('38b · 门槛拒绝不写任何事件', session.appends.length === before,
     show(session.appends.length - before))
 
-  const session2 = mixedBlocks()
+  const session2 = pruningScopeSession([W(150, '材')]).s
   const agent2 = agentFor('e2e-agent-38b')
   const ctx2 = fakeCtx(session2)
   issueLicense(ctx2, session2, agent2, logger.fn)
@@ -1735,20 +1745,17 @@ async function case38() {
   ctx2.get = (name) => (name === 'toolResultPruner' ? pruner2 : baseGet2(name))
   const allowed = await runCompress(
     ctx2, agent2,
-    {
-      l1: { title: '压 L1', summary: W(80, '压'), to: '1' },
-      l2: { title: '压 L2', summary: W(80, '压'), to: '1' },
-    },
+    { l0: { title: '压 T1', summary: W(80, '压'), to: 'T1' } },
     { ...config, minCompressPct: { l1: 0, l2: 0, l3: 0 } }, logger.fn, gateUnder,
   )
-  check('38c · 通过门槛后仍只剪一次并正常压缩',
-    allowed && allowed.ok === true && pruneCalls2.length === 1,
+  check('38c · 通过门槛后也不调用剪枝器并正常压缩',
+    allowed && allowed.ok === true && pruneCalls2.length === 0,
     show({ ok: allowed && allowed.ok, reason: allowed && allowed.reason, pruneCalls: pruneCalls2.length }))
 }
-await runCase('用例38 门槛拒绝不先剪工具结果', case38)
+await runCase('用例38 自估未满 100% 不先剪工具结果', case38)
 
-// 用例39：剪前门槛预检不能遮住更准确的结构性拒因。退化表层（ambiguous）和空层
-// 请求都应在剪后路径由 ambiguous / buildOp 说话，而不是先报“本层低于门槛”。
+// 用例39：结构拒因优先于门槛。退化表层（ambiguous）和空层请求由 ambiguous / buildOp
+// 说话，而不是先报“本层低于门槛”。
 async function case39() {
   const gateUnder = { usage: { ratio: 0.2, used: 2000, budget: 10000 }, window: 10000 }
   const logger = makeLogger()
@@ -1787,7 +1794,7 @@ async function case39() {
       && !/低于最小可压占比/.test(String(ambiguous.reason)),
     show(ambiguous && ambiguous.reason))
 }
-await runCase('用例39 剪前预检保留退化表层与空层的准确拒因', case39)
+await runCase('用例39 保留退化表层与空层的准确拒因', case39)
 
 // 用例40：非空层请求了结构上不合法的 to（越界 / 最后一块）时，仍先给 buildOp 的
 // 准确拒因，不能被后面的门槛预检抢先（回归修复 四轮 Nit 2）。
@@ -1815,6 +1822,500 @@ async function case40() {
   }
 }
 await runCase('用例40 结构性区间拒因优先于门槛', case40)
+
+// 用例 41：真实 apply() 的 PTC 直接注入下，地图与压缩不能被“读回不可用”挡住。
+async function ptcApplyHarness(session) {
+  const ctx = fakeCtx(session)
+  const handlers = new Map()
+  const registered = new Map()
+  const agentSections = new Map()
+  const runCode = { name: 'run_code' }
+  const readDef = { name: 'session_event_read' }
+  let restricted = false
+  let liveAgents = []
+  const baseRoot = {
+    include() { return () => {} },
+    register() { return () => {} },
+    get(name) { return name === 'run_code' ? runCode : undefined },
+    getAll() { return [runCode] },
+  }
+
+  const registrations = {
+    get(name) {
+      if (name === 'session_event_read') return readDef
+      return restricted ? undefined : registered.get(name)
+    },
+    getAll() {
+      return [runCode, ...(restricted ? [] : [...registered.values()]), readDef]
+    },
+  }
+  const prompt = {
+    async assemble({ scope }) {
+      return {
+        tools: ctx.tools.getAll(scope),
+        sections: [
+          { name: 'ebbing-context', text: '' },
+          { name: 'tools:ptc-only', text: agentSections.get('tools:ptc-only')?.text || 'PTC_ONLY' },
+        ],
+      }
+    },
+    section() { return () => {} },
+  }
+  const tools = {
+    register(tool) {
+      if (!tool || typeof tool.name !== 'string') return () => {}
+      registered.set(tool.name, tool)
+      return () => {
+        if (registered.get(tool.name) === tool) registered.delete(tool.name)
+      }
+    },
+    getAll(scope) {
+      return baseRoot.getAll(scope)
+    },
+    get(name, scope) {
+      return baseRoot.get(name, scope)
+    },
+    selectBaseRoot() { return baseRoot },
+    getRegistration(name) {
+      if (name === 'session_event_read') return readDef
+      return restricted ? undefined : registered.get(name)
+    },
+    restrict() {
+      restricted = true
+      return () => { restricted = false }
+    },
+    setRoot(next) {
+      const undoInclude = next.include?.(registrations)
+      return () => {
+        undoInclude?.()
+      }
+    },
+  }
+  ctx.tools = tools
+  ctx.on = (event, handler) => { handlers.set(event, handler); return () => {} }
+  ctx.effect = (fn) => { const dispose = fn(); return typeof dispose === 'function' ? dispose : () => {} }
+  ctx.get = (name) => (name === 'systemPrompt' ? prompt
+    : name === 'commands' ? undefined
+      : name === 'agentLoop' || name === 'llm' ? {}
+        : undefined)
+  const agentPrompt = {
+    section(section) {
+      agentSections.set(section.name, section)
+      return () => {
+        if (agentSections.get(section.name) === section) agentSections.delete(section.name)
+      }
+    },
+  }
+  const agent = {
+    id: 'e2e-ptc-41',
+    options: { provider: 'deepseek', model: 'test-model' },
+    ctx: {
+      tools: {
+        setRoot: tools.setRoot,
+        selectBaseRoot: tools.selectBaseRoot,
+        restrict: tools.restrict,
+        getRegistration: tools.getRegistration,
+        getAll: tools.getAll,
+        get: tools.get,
+      },
+      systemPrompt: agentPrompt,
+    },
+  }
+  ctx.agents = { requireInitiator: () => agent, list: () => liveAgents }
+  apply(ctx, {
+    ...DEFAULTS,
+    keepTurns: 0,
+    triggerPct: 0.75,
+    requireSessionQuery: true,
+    foldCallRecord: false,
+  })
+  liveAgents = [agent]
+  const created = handlers.get('agent/created')
+  if (typeof created === 'function') await created({ agent })
+  return { handlers, agent, ctx, root: () => baseRoot, restricted: () => restricted, registered }
+}
+
+async function case41() {
+  const session = fakeSession()
+  session.seed.turnStart(1)
+  session.seed.node('system/message', sysText('你是助手。'))
+  session.seed.node('user/message', userText(W(400)))
+  session.seed.node('assistant/message', { message: asstText(W(400)) })
+  session.seed.turnStart(2)
+  session.seed.node('user/message', userText(W(120)))
+  session.seed.node('assistant/message', { message: asstText(W(120)) })
+  session.seed.turnStart(3)
+  session.seed.node('user/message', userText(W(120)))
+  session.seed.node('assistant/message', { message: asstText(W(120)) })
+  const h = await ptcApplyHarness(session)
+  const root = h.root()
+  const rootNames = () => root.getAll(h.agent).map((tool) => tool.name)
+  check('41a · 真实 apply 的 PTC 直接注入存在且直接工具齐全',
+    !!root && (() => {
+      const names = rootNames().sort().join(',')
+      return names === 'compress,context_map,run_code'
+    })(),
+    root && rootNames())
+  const mapTool = h.registered.get('context_map')
+  const compressTool = h.registered.get('compress')
+  const exec = { agent: h.agent, callId: 'ptc-call-41' }
+  const mapOut = await mapTool.execute({}, exec)
+  check('41b · PTC 直接注入下 context_map 可用，不被 tools.get 的读回误判挡住',
+    !!mapOut && /可压位置/.test(mapOut.text) && !/会话读回/.test(mapOut.text),
+    mapOut && mapOut.text.slice(0, 260))
+  const compressOut = await compressTool.execute({
+    l0: { title: 'PTC 工具', summary: W(120, '压'), to: 'T1' },
+  }, exec)
+  check('41c · PTC 直接注入下 compress 成功（地图已发证、四事件落盘）',
+    !!compressOut && !/没能压缩/.test(compressOut.text) && session.appends.length === 4,
+    { text: compressOut && compressOut.text.slice(0, 260), appends: session.appends.map((a) => a.type) })
+}
+await runCase('用例41 PTC 直接注入下真实工具执行', case41)
+
+async function case42() {
+  const session = rawThreeTurns()
+  const h = await ptcApplyHarness(session)
+  const old = h.agent
+  const fresh = { ...old, ctx: { ...old.ctx } }
+  const names = (agent) => h.root().getAll(agent).map((tool) => tool.name)
+  await h.handlers.get('agent/created')({ agent: fresh })
+  check('42a · 同 id 新完整对象创建后由新对象接管直接工具与 restriction',
+    names(fresh).filter((name) => name === 'compress' || name === 'context_map').length === 2
+      && h.restricted() === true,
+    { fresh: names(fresh), restricted: h.restricted() })
+  await h.registered.get('context_map').execute({}, { agent: fresh, callId: 'ptc-call-42-map' })
+  await h.handlers.get('agent/disposed')({ agent: old })
+  check('42b · 旧对象迟到销毁不清掉新对象的直接工具与 restriction',
+    names(fresh).includes('compress') && names(fresh).includes('context_map')
+      && names(old).every((name) => name !== 'compress' && name !== 'context_map')
+      && h.restricted() === true,
+    { fresh: names(fresh), old: names(old), restricted: h.restricted() })
+  const compressOut = await h.registered.get('compress').execute({
+    l0: { title: '迟到销毁后的压缩', summary: W(120, '压'), to: 'T1' },
+  }, { agent: fresh, callId: 'ptc-call-42-compress' })
+  check('42c · 旧对象迟到销毁不清掉同 id 新对象的许可证',
+    !!compressOut && !/还没看过地图|先调用 context_map|没能压缩/.test(String(compressOut.text))
+      && session.appends.length === 4,
+    { text: compressOut && compressOut.text.slice(0, 220), appends: session.appends.map((a) => a.type) })
+}
+await runCase('用例42 同 id 新对象的迟到旧销毁隔离', case42)
+
+// 用例47：真实 compress 工具在自估未到 100% 时不查询也不调用剪枝服务，回执不出现
+// “顺带剪短”或“剪枝中途失败”这类副作用。
+async function case47() {
+  const session = pruningScopeSession([W(150, '材')]).s
+  const h = await ptcApplyHarness(session)
+  let pruneCalls = 0
+  const lookups = []
+  const pruner = {
+    config: { thresholdChars: 100 },
+    measureContent: () => 0,
+    pruneSession: () => { pruneCalls += 1; return { pruned: [], charsRemoved: 17 } },
+  }
+  const baseGet = h.ctx.get.bind(h.ctx)
+  h.ctx.get = (name) => {
+    if (name === 'toolResultPruner' || name === 'agentPresets') lookups.push(name)
+    if (name === 'toolResultPruner') return pruner
+    return baseGet(name)
+  }
+  await h.registered.get('context_map').execute({}, { agent: h.agent, callId: 'ptc-call-47-map' })
+  const compressOut = await h.registered.get('compress').execute({
+    l0: { title: '缓存优先的成功回执', summary: W(120, '压'), to: 'T1' },
+  }, { agent: h.agent, callId: 'ptc-call-47-compress' })
+  check('47 · 真实 compress 工具不调用剪枝器，成功回执没有剪枝副作用说明',
+    !!compressOut && !/没能压缩/.test(String(compressOut.text))
+      && !/剪短|剪枝中途失败|顺带把超大/.test(String(compressOut.text))
+      && pruneCalls === 0 && lookups.length === 0
+      && session.appends.length === 4,
+    { text: compressOut && compressOut.text.slice(0, 300), pruneCalls, lookups, appends: session.appends.map((a) => a.type) })
+}
+await runCase('用例47 真实工具在 100% 前不接线剪枝', case47)
+
+// 用例48：自估未到 100% 时显式压缩不查询、不调用宿主工具结果剪枝器。
+// 预检拒绝不改动历史；原本会先被剪短再因净收益被拒的长摘要，现在按原区间一次通过。
+function pruningScopeSession(currentTexts = [W(150, '材')]) {
+  const s = fakeSession()
+  s.seed.turnStart(1)
+  s.seed.node('system/message', sysText('你是助手。'))
+  s.seed.node('user/message', userText(W(200, '旧一')))
+  s.seed.node('assistant/message', { message: toolCallMsg([
+    { name: 'run_code', type: 'tool-call', id: 'call-old-1', arguments: '{}' },
+  ]) })
+  const oldOne = s.seed.node('tool/result', {
+    message: {
+      role: 'tool',
+      source: { callId: 'call-old-1' },
+      toolCallId: 'call-old-1',
+      content: [{ type: 'text', text: W(150, '材') }],
+    },
+  })
+  s.seed.turnStart(2)
+  s.seed.node('user/message', userText(W(180, '旧二')))
+  s.seed.node('assistant/message', { message: toolCallMsg([
+    { name: 'run_code', type: 'tool-call', id: 'call-old-2', arguments: '{}' },
+  ]) })
+  const oldTwo = s.seed.node('tool/result', {
+    message: {
+      role: 'tool',
+      source: { callId: 'call-old-2' },
+      toolCallId: 'call-old-2',
+      content: [{ type: 'text', text: W(150, '材') }],
+    },
+  })
+  s.seed.turnStart(3)
+  s.seed.node('user/message', userText('当前轮'))
+  s.seed.node('assistant/message', { message: toolCallMsg([
+    { name: 'run_code', type: 'tool-call', id: 'call-current', arguments: '{}' },
+  ]) })
+  const currents = currentTexts.map((text) => s.seed.node('tool/result', {
+    message: {
+      role: 'tool',
+      source: { callId: 'call-current' },
+      toolCallId: 'call-current',
+      content: [{ type: 'text', text }],
+    },
+  }))
+  return { s, oldOne, oldTwo, currents }
+}
+
+function cacheFirstLargeFixture() {
+  const s = fakeSession()
+  s.seed.turnStart(1)
+  s.seed.node('system/message', sysText('你是助手。'))
+  s.seed.node('user/message', userText(W(200, '旧一')))
+  s.seed.node('assistant/message', { message: toolCallMsg([
+    { name: 'run_code', type: 'tool-call', id: 'call-big', arguments: '{}' },
+  ]) })
+  s.seed.node('tool/result', {
+    message: {
+      role: 'tool',
+      source: { callId: 'call-big' },
+      toolCallId: 'call-big',
+      content: [{ type: 'text', text: W(21894, '材') }],
+    },
+  })
+  s.seed.turnStart(2)
+  s.seed.node('user/message', userText('二'))
+  s.seed.node('assistant/message', { message: asstText('二') })
+  s.seed.turnStart(3)
+  s.seed.node('user/message', userText('当前轮'))
+  return s
+}
+
+function gainRejectFixture() {
+  const s = fakeSession()
+  s.seed.turnStart(1)
+  s.seed.node('system/message', sysText('你是助手。'))
+  s.seed.node('user/message', userText(W(200)))
+  s.seed.node('assistant/message', { message: toolCallMsg([
+    { type: 'tool-call', name: 'lookup', id: 'c-old', arguments: '{}' },
+  ]) })
+  s.seed.node('tool/result', {
+    message: { role: 'tool', toolCallId: 'c-old', source: { callId: 'c-old' }, content: [{ type: 'text', text: W(200, '果') }] },
+  })
+  s.seed.turnStart(2)
+  s.seed.node('user/message', userText(W(60, '短')))
+  s.seed.node('assistant/message', { message: asstText(W(60, '短')) })
+  s.seed.turnStart(3)
+  s.seed.node('user/message', userText('当前轮'))
+  return s
+}
+
+async function case48() {
+  const run = async (id, session, args, cfg = config) => {
+    const agent = agentFor(id)
+    const ctx = fakeCtx(session)
+    const calls = []
+    const lookups = []
+    const pruner = {
+      config: { thresholdChars: 100 },
+      measureContent: () => 0,
+      pruneSession: (s) => {
+        calls.push(s)
+        return { pruned: [], charsRemoved: 176 }
+      },
+    }
+    const baseGet = ctx.get.bind(ctx)
+    ctx.get = (name) => {
+      if (name === 'toolResultPruner' || name === 'agentPresets') lookups.push(name)
+      if (name === 'toolResultPruner') return pruner
+      return baseGet(name)
+    }
+    const logger = makeLogger()
+    issueLicense(ctx, session, agent, logger.fn)
+    const beforeNodes = session.surface.nodes.slice()
+    const beforeMessages = session.deriveMessages().map(textOf)
+    const result = await runCompress(ctx, agent, args, cfg, logger.fn)
+    return { result, calls, lookups, session, beforeNodes, beforeMessages }
+  }
+
+  const rejected = await run(
+    'e2e-agent-48a', gainRejectFixture(),
+    { l0: { title: '短段', summary: W(300, '压'), to: 'T2' } },
+    { ...config, pruneFirst: true },
+  )
+  check('48a · 预演被拒时不调用剪枝器、不写事件，历史逐节点不变',
+    rejected.result && rejected.result.ok === false
+      && /整批预演没通过/.test(String(rejected.result.reason))
+      && /本次没有写入分层摘要，也没有改动会话记录/.test(String(rejected.result.reason))
+      && !/剪短|剪枝/.test(String(rejected.result.reason))
+      && rejected.calls.length === 0 && rejected.lookups.length === 0
+      && rejected.session.appends.length === 0
+      && show(rejected.session.surface.nodes) === show(rejected.beforeNodes)
+      && show(rejected.session.deriveMessages().map(textOf)) === show(rejected.beforeMessages),
+    show({ calls: rejected.calls.length, lookups: rejected.lookups, reason: rejected.result && rejected.result.reason, appends: rejected.session.appends.length }))
+
+  const passed = await run(
+    'e2e-agent-48b', cacheFirstLargeFixture(),
+    { l0: { title: '长摘要一次通过', summary: W(7500, '摘'), to: 'T1' } },
+    { ...config, pruneFirst: true },
+  )
+  check('48b · 原本会被先剪后拒的长摘要，开旧 pruneFirst 也按原区间一次通过',
+    passed.result && passed.result.ok === true
+      && passed.calls.length === 0 && passed.lookups.length === 0
+      && passed.session.appends.length === 4
+      && passed.session.appends.every((a) => a.type !== 'compaction/prune')
+      && passed.result.prunedChars === 0 && passed.result.pruneUncertain === false,
+    show({ ok: passed.result && passed.result.ok, reason: passed.result && passed.result.reason, calls: passed.calls.length, lookups: passed.lookups, appends: passed.session.appends.map((a) => a.type) }))
+
+  const off = await run(
+    'e2e-agent-48c', cacheFirstLargeFixture(),
+    { l0: { title: '旧开关关闭也不剪', summary: W(400, '摘'), to: 'T1' } },
+    { ...config, pruneFirst: false },
+  )
+  check('48c · pruneFirst=false 同样不查询剪枝服务并正常压缩',
+    off.result && off.result.ok === true && off.calls.length === 0 && off.lookups.length === 0
+      && off.result.prunedChars === 0 && off.result.pruneUncertain === false,
+    show({ ok: off.result && off.result.ok, calls: off.calls.length, lookups: off.lookups }))
+}
+await runCase('用例48 自估未满 100% 的 cache-first 路径', case48)
+
+// 用例49：pruneFirst 默认开启，但门槛是本插件自估总占用达到实际输入上限 100%；
+// 只看这个门槛，不看宿主 usage.ratio。达到后才剪本次显式区间里的旧工具结果。
+async function case49() {
+  const run = async (id, session, args, gate, cfg = config, throwPrune = false) => {
+    const agent = agentFor(id)
+    const ctx = fakeCtx(session)
+    const calls = []
+    const lookups = []
+    const pruner = {
+      config: { thresholdChars: 100 },
+      measureContent: () => 0,
+      pruneSession: (s) => {
+        calls.push(s)
+        if (throwPrune) throw new Error('模拟剪枝中途拒绝')
+        return { pruned: [], charsRemoved: 42 }
+      },
+    }
+    const baseGet = ctx.get.bind(ctx)
+    ctx.get = (name) => {
+      if (name === 'toolResultPruner' || name === 'agentPresets') lookups.push(name)
+      if (name === 'toolResultPruner') return pruner
+      return baseGet(name)
+    }
+    const logger = makeLogger()
+    issueLicense(ctx, session, agent, logger.fn)
+    const result = await runCompress(ctx, agent, args, cfg, logger.fn, gate)
+    return { result, calls, lookups, session }
+  }
+
+  const selfFull = { usage: { ratio: 0.2, used: 20, budget: 100 }, window: 100 }
+  const hostNearlyFull = { usage: { ratio: 0.99, used: 9900000, budget: 10000000 }, window: 10000000 }
+  const args = { l0: { title: '压 T1', summary: W(120, '压'), to: 'T1' } }
+
+  const one = pruningScopeSession()
+  const pruned = await run('e2e-agent-49a', one.s, args, selfFull)
+  check('49a · 默认开启；宿主 ratio 只有 0.2 但自估达到 100% 时剪本次 T1 区间，当前轮与 T2 不进视图',
+    pruned.result && pruned.result.ok === true && pruned.calls.length === 1
+      && show(pruned.calls[0].surface.nodes) === show([one.oldOne])
+      && !pruned.calls[0].surface.nodes.includes(one.oldTwo)
+      && !pruned.calls[0].surface.nodes.includes(one.currents[0])
+      && pruned.result.prunedChars === 42 && pruned.result.pruneUncertain === false,
+    show({
+      ok: pruned.result && pruned.result.ok,
+      reason: pruned.result && pruned.result.reason,
+      calls: pruned.calls.length,
+      seen: pruned.calls[0] && pruned.calls[0].surface.nodes,
+      expected: [one.oldOne, one.oldTwo, one.currents[0]],
+    }))
+
+  const low = await run('e2e-agent-49b', pruningScopeSession().s, args, hostNearlyFull)
+  check('49b · 宿主 ratio 到 0.99 但自估未满 100%：不查询、不调用剪枝器',
+    low.result && low.result.ok === true && low.calls.length === 0 && low.lookups.length === 0
+      && low.result.prunedChars === 0 && low.result.pruneUncertain === false,
+    show({ ok: low.result && low.result.ok, calls: low.calls.length, lookups: low.lookups }))
+
+  const off = await run('e2e-agent-49c', pruningScopeSession().s, args, selfFull, { ...config, pruneFirst: false })
+  check('49c · 自估达到 100% 但 pruneFirst=false：关闭这条主动剪枝',
+    off.result && off.result.ok === true && off.calls.length === 0 && off.lookups.length === 0,
+    show({ ok: off.result && off.result.ok, calls: off.calls.length, lookups: off.lookups }))
+
+  const deniedSession = pruningScopeSession().s
+  const denied = await run('e2e-agent-49d', deniedSession,
+    { l1: { title: '空层', summary: W(80, '压'), to: '1' } }, selfFull)
+  check('49d · 自估达到 100% 但结构预检拒绝：不先剪、不写事件',
+    denied.result && denied.result.ok === false
+      && /l1 区现在只有 0 块/.test(String(denied.result.reason))
+      && denied.calls.length === 0 && denied.lookups.length === 0
+      && deniedSession.appends.length === 0,
+    show({ reason: denied.result && denied.result.reason, calls: denied.calls.length, appends: deniedSession.appends.length }))
+
+  const thrown = await run('e2e-agent-49e', pruningScopeSession().s, args, selfFull, config, true)
+  const thrownLines = thrown.result && thrown.result.ok
+    ? receiptLines(thrown.result.results, { pruneUncertain: thrown.result.pruneUncertain === true })
+    : []
+  check('49e · 自估 100% 下剪枝中途抛错：压缩可继续，但回执保留“可能已剪短”',
+    thrown.result && thrown.result.ok === true && thrown.calls.length === 1
+      && thrown.result.prunedChars === 0 && thrown.result.pruneUncertain === true
+      && thrownLines.some((line) => /剪枝中途失败，可能已有旧工具结果被剪短/.test(line)),
+    show({ ok: thrown.result && thrown.result.ok, calls: thrown.calls.length, prunedChars: thrown.result && thrown.result.prunedChars, uncertain: thrown.result && thrown.result.pruneUncertain, lines: thrownLines }))
+
+  const rejected = await run('e2e-agent-49f', gainRejectFixture(),
+    { l0: { title: '短段', summary: W(300, '压'), to: 'T2' } }, selfFull)
+  check('49f · 自估 100% 先剪后预演仍拒：回执说明已剪短，不再说没有改动会话记录',
+    rejected.result && rejected.result.ok === false && rejected.calls.length === 1
+      && /整批预演没通过/.test(String(rejected.result.reason))
+      && /本次没有写入分层摘要；已把旧工具结果剪短 42 个字符/.test(String(rejected.result.reason))
+      && !/也没有改动会话记录/.test(String(rejected.result.reason)),
+    show({ calls: rejected.calls.length, reason: rejected.result && rejected.result.reason }))
+
+  // 49g–49i：按未舍入的自估值做三点边界，预算分别比自估大 1、相等、小 1。
+  // 只改 `>=` 为 `>` 时，等号这一点必须变红。
+  for (const delta of [-1, 0, 1]) {
+    const s = pruningScopeSession().s
+    const agent = agentFor(`e2e-agent-49-eq-${delta}`)
+    const ctx = fakeCtx(s)
+    const calls = []
+    const lookups = []
+    const pruner = {
+      config: { thresholdChars: 100 },
+      measureContent: () => 0,
+      pruneSession: () => { calls.push(true); return { pruned: [], charsRemoved: 0 } },
+    }
+    const baseGet = ctx.get.bind(ctx)
+    ctx.get = (name) => {
+      if (name === 'toolResultPruner' || name === 'agentPresets') lookups.push(name)
+      if (name === 'toolResultPruner') return pruner
+      return baseGet(name)
+    }
+    const logger = makeLogger()
+    const selfUsed = selfUsageOf(readZones(ctx, s, agent, () => {}))
+    const limit = selfUsed - delta
+    issueLicense(ctx, s, agent, logger.fn)
+    const result = await runCompress(ctx, agent,
+      { l0: { title: '等号边界', summary: W(120, '压'), to: 'T1' } },
+      config, logger.fn, { window: limit, usage: { ratio: 0.2, budget: limit } })
+    const shouldPrune = delta >= 0
+    const label = delta < 0 ? '自估比上限小 1' : delta === 0 ? '自估恰好等于上限' : '自估比上限大 1'
+    check(`49${delta === -1 ? 'g' : delta === 0 ? 'h' : 'i'} · ${label}：${shouldPrune ? '查询并剪枝' : '不查询不剪枝'}`,
+      result && result.ok === true
+        && calls.length === (shouldPrune ? 1 : 0)
+        && (lookups.length > 0) === shouldPrune
+        && result.prunedChars === 0 && result.pruneUncertain === false,
+      show({ delta, selfUsed, limit, calls: calls.length, lookups, ok: result && result.ok, reason: result && result.reason }))
+  }
+}
+await runCase('用例49 默认剪枝只在自估 100% 时触发', case49)
 
 console.log('\n—— 用例小结 ——')
 for (const c of caseVerdicts) {

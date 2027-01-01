@@ -3,7 +3,7 @@
 // 只有真跑一遍才会现形（ee1fb7e 就是这么漏过去的）。
 // 跑法：node plugin/test/prestep.test.mjs
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { apply, inject, describeResults, foldPending, receiptLines, resetGrowthBaseline, sceneContinues, sceneOfFlags, RECEIPT_CONTINUE_LINE, RECEIPT_STOP_LINE, RECEIPT_WAKE_TOP_LINE, REMINDER_HEADER } from '../index.js'
@@ -225,7 +225,8 @@ await check('apply() 能挂上：两个工具 + 一条命令', async () => {
     assert.equal(typeof tool.execute, 'function', `${tool.name} 缺 execute`)
   }
   const mapDesc = registered.find((t) => t.name === 'context_map').description
-  assert.match(mapDesc, /所有 compress 成功回执都只有一行占用/, 'context_map 描述要跟所有成功回执新行为')
+  assert.match(mapDesc, /所有 compress 成功回执只带逐层结果与一行占用，不附地图/, 'context_map 描述要跟所有成功回执新行为')
+  assert.match(mapDesc, /只有回执里的场景句说本轮结束时才收手/, '不能把普通压缩说成本轮已经结束')
   assert.doesNotMatch(mapDesc, /除轮末叫醒压缩轮以外的成功回执/, '旧描述不能残留')
   const compressDesc = registered.find((t) => t.name === 'compress').description
   assert.match(compressDesc, /原文事件仍在会话日志里/, '/compact 文案不能再说原文取不回')
@@ -1642,10 +1643,9 @@ await check('foldPending：并行调用 → 记跳过（不是失败），表层
   assert.deepEqual(logs, ['fold-call-record-skipped'])
 })
 
-// 设计裁定（用户要求 选 A）：剪枝只在 compress 里做，与宿主同构——
-// 宿主把 toolResultPruner 当「压缩的前置步骤」（pressure 越线 / context-overflow 才叫），
-// 不压缩就不该动表层。常开会在任意步削掉模型正要引用的内容，而剪掉的内容不一定取得回
-// （没装会话搜索时工具是停用的，剪枝却不受那道闸门约束）。这条钉住"又有人把它挂回每步"。
+// 设计裁定：EC 不在 pre-step 主动剪工具返回；显式 compress 只在自估占用达到
+// 实际输入上限 100% 时才调用宿主工具结果剪枝。宿主自己的压力剪枝与溢出恢复仍由宿主决定。
+// 这条钉住“又有人把它挂回每步”。
 function hugeToolResultSession(text) {
   const event = { type: 'tool/result', data: { message: { content: [{ type: 'text', text }] } } }
   // 真会话的 log 是稀疏数组（下标就是事件号），测试照这个形状来。
@@ -1655,7 +1655,7 @@ function hugeToolResultSession(text) {
   return { surface: { nodes: [1, 2] }, log }
 }
 
-await check('pre-step 不剪枝：超大工具返回原样留着，只有 compress 才剪', async () => {
+await check('pre-step 不主动剪枝：超大工具返回原样留着', async () => {
   const session = hugeToolResultSession('x'.repeat(5000))
   const ctx = fakeCtx(session)
   ctx.tools = { resolve() {}, register: () => () => {} }
@@ -2810,7 +2810,7 @@ await check('请求失败适配器按运行版本分派：0.4 只接 request-fin
   )
   assert.equal(nextCalls, 2, '成功收尾也必须继续 next')
   assert.equal(onlyKind(modernSession, NOTICE_KIND).length, 1, '成功收尾不写提示')
-  for (const version of ['0.4.0-alpha.2', '0.4.0-alpha.3', '0.4.0-rc.1', '0.4.0-rc.2']) {
+  for (const version of ['0.4.0-alpha.2', '0.4.0-alpha.3', '0.4.0-rc.1', '0.4.0-rc.2', '0.4.1-alpha.1', '0.4.1-alpha.2']) {
     const versioned = make({ runtimeVersion: version })
     assert.equal(typeof versioned.handlers.get('agent/request-finish'), 'function', `${version} 应走 request-finish`)
     assert.equal(versioned.handlers.get('agent/request-error'), undefined, `${version} 仍属已核对的 0.4.x 新事件代际`)
@@ -3731,26 +3731,360 @@ await check('apply 接线：无 systemPrompt 时 fail-closed，两个工具都�
 })
 
 await check('presetSync 关闭时 configEditor 晚到也不写宿主配置', async () => {
-  const edits = []
-  const inherited = {
-    id: 'standard',
-    plugins: [{ id: 'compaction-basic', name: '@test/compaction-basic', config: { auto: true } }],
-  }
-  const editor = {
-    configuration: () => [{
-      entry: { options: { id: 'preset-standard', config: structuredClone(inherited) } },
-      inherited: structuredClone(inherited),
+  await withScratchHome(async () => {
+    const edits = []
+    const inherited = {
+      id: 'standard',
+      plugins: [{ id: 'compaction-basic', name: '@test/compaction-basic', config: { auto: true } }],
+    }
+    const editor = {
+      configuration: () => [{
+        entry: { options: { id: 'preset-standard', config: structuredClone(inherited) } },
+        inherited: structuredClone(inherited),
+        override: {},
+      }],
+      edit: async () => { edits.push(1) },
+    }
+    const ctx = fakeCtx(blockSession(2, 100))
+    ctx.tools = { resolve() {}, register: () => () => {} }
+    apply(ctx, { ...DEFAULTS, presetSync: false })
+    // configEditor 尚未到达；服务晚到后也不应在开关关闭时写 preset。
+    ctx.provide('configEditor', editor)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    assert.equal(edits.length, 0, '开关关闭时任何重试都不能写 preset')
+  })
+})
+
+await check('presetSync 接线：0.4.1-alpha.1 写 preset-standard 与 preset-ptc，不写已移除的 preset-cordis', async () => {
+  await withScratchHome(async () => {
+    const edits = []
+    const makeRow = (rowId, presetId) => {
+      const inherited = {
+        id: presetId,
+        plugins: [{ id: 'compaction-basic', name: '@test/compaction-basic', config: { auto: true } }],
+      }
+      return { entry: { options: { id: rowId, config: structuredClone(inherited) } }, inherited, override: {} }
+    }
+    const rows = [
+      makeRow('preset-standard', 'standard'),
+      makeRow('preset-cordis', 'cordis'),
+      makeRow('preset-ptc', 'ptc'),
+    ]
+    const editor = {
+      configuration: () => rows,
+      async edit(entry, change) {
+        const parent = rows.find((item) => item.entry === entry)
+        const next = change(structuredClone(entry.options.config), structuredClone(parent.inherited))
+        edits.push(entry.options.id)
+        entry.options.config = structuredClone(next)
+      },
+    }
+    const ctx = fakeCtx(blockSession(2, 100))
+    ctx.tools = { resolve() {}, register: () => () => {} }
+    const baseGet = ctx.get
+    ctx.get = (name) => (name === 'profileContext' ? { runtimeVersion: '0.4.1-alpha.1' } : baseGet(name))
+    apply(ctx, { ...DEFAULTS, presetSync: true })
+    ctx.provide('configEditor', editor)
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    assert.deepEqual(edits, ['preset-standard', 'preset-ptc'])
+    assert.equal(rows[1].entry.options.config.plugins[0].config.auto, true)
+    assert.equal(rows[2].entry.options.config.plugins[0].config.auto, false)
+  })
+})
+
+await check('presetSync 开启失败：把本插件配置写回 false，不留下开关假开启', async () => {
+  await withScratchHome(async () => {
+    const home = process.env.DSH_HOME
+    writeFileSync(join(home, 'cordis.patch.yml'), [
+      'plugins:',
+      '  preset-standard:',
+      '    config:',
+      '      auto: true',
+      '',
+    ].join('\n'))
+    const rows = [{
+      entry: { options: { id: 'preset-standard', config: { auto: true } } },
+      inherited: { auto: true },
       override: {},
-    }],
-    edit: async () => { edits.push(1) },
-  }
-  const ctx = fakeCtx(blockSession(2, 100))
-  ctx.tools = { resolve() {}, register: () => () => {} }
-  apply(ctx, { ...DEFAULTS, presetSync: false })
-  // configEditor 尚未到达；服务晚到后也不应在开关关闭时写 preset。
-  ctx.provide('configEditor', editor)
-  await new Promise((resolve) => setTimeout(resolve, 50))
-  assert.equal(edits.length, 0, '开关关闭时任何重试都不能写 preset')
+    }]
+    const edits = []
+    const editor = {
+      configuration: () => rows,
+      async edit(entry, change) {
+        edits.push(entry.options.id)
+        entry.options.config = structuredClone(change(structuredClone(entry.options.config), structuredClone(rows[0].inherited)))
+      },
+    }
+    const writes = []
+    const settings = {
+      describe: () => [{ ns: 'dsh-ebbing-context', revision: 4 }],
+      async mutate(ns, ops, revision) {
+        writes.push({ ns, ops: structuredClone(ops), revision })
+      },
+    }
+    const ctx = fakeCtx(blockSession(2, 100))
+    ctx.tools = { resolve() {}, register: () => () => {} }
+    const baseGet = ctx.get.bind(ctx)
+    ctx.get = (name) => (name === 'profileContext'
+      ? { home, runtimeVersion: '0.4.1-alpha.1' }
+      : name === 'settings' ? settings : baseGet(name))
+    apply(ctx, { ...DEFAULTS, presetSync: true })
+    ctx.provide('configEditor', editor)
+    await new Promise((resolve) => setTimeout(resolve, 700))
+    assert.equal(edits.length, 0, 'home 护栏命中时不应写受管 preset 配置')
+    assert.equal(writes.length, 1, '开启失败必须把 presetSync 写回 false')
+    assert.equal(writes[0].ns, 'dsh-ebbing-context')
+    assert.deepEqual(writes[0].ops, [{ op: 'set', path: ['presetSync'], value: false }])
+    assert.equal(writes[0].revision, 4, '回退必须携带开启动作绑定的宿主 revision')
+  })
+})
+
+await check('B1 回退绑定：旧失败动作在 revision 冲突后不写、不降级 edit', async () => {
+  await withScratchHome(async () => {
+    const home = process.env.DSH_HOME
+    const file = join(home, 'cordis.patch.yml')
+    writeFileSync(file, 'plugins:\n  preset-standard:\n    config:\n      auto: true\n')
+    const makeRow = (rowId, presetId) => {
+      const inherited = {
+        id: presetId,
+        plugins: [{ id: 'compaction-basic', name: '@test/compaction-basic', config: { auto: true } }],
+      }
+      return { entry: { options: { id: rowId, config: structuredClone(inherited) } }, inherited, override: {} }
+    }
+    const rows = [makeRow('preset-standard', 'standard'), makeRow('preset-ptc', 'ptc')]
+    const own = { options: { id: 'dsh-ebbing-context', config: { presetSync: true } } }
+    const config = { ...DEFAULTS, presetSync: true }
+    let revision = 5
+    const writes = []
+    const ownEdits = []
+    const ctx = fakeCtx(blockSession(2, 100))
+    ctx.tools = { resolve() {}, register: () => () => {} }
+    const toggle = (value) => {
+      config.presetSync = value
+      own.options.config.presetSync = value
+      revision += 1
+      ctx.handlers.get('loader/volatile-update')()
+    }
+    const settings = {
+      describe: () => [{ ns: 'dsh-ebbing-context', revision }],
+      async mutate(ns, ops, expected) {
+        writes.push({ ns, ops: structuredClone(ops), expected })
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        writeFileSync(file, '')
+        toggle(false)
+        toggle(true)
+        if (expected === revision) {
+          config.presetSync = ops[0].value
+          own.options.config.presetSync = config.presetSync
+          revision += 1
+          return
+        }
+        if (expected === undefined) {
+          // 旧实现没有携带 revision 的无条件写口：故意接受，供负向验证使用。
+          config.presetSync = ops[0].value
+          own.options.config.presetSync = config.presetSync
+          revision += 1
+          ctx.handlers.get('loader/volatile-update')()
+          return
+        }
+        const error = new Error('settings revision conflict')
+        error.code = 'SETTINGS_CONFLICT'
+        error.name = 'SettingsConflictError'
+        throw error
+      },
+    }
+    const editor = {
+      configuration: () => rows,
+      entries: () => [own],
+      async edit(entry, change) {
+        if (entry === own) {
+          ownEdits.push(entry.options.id)
+          const next = change(structuredClone(own.options.config), {})
+          own.options.config = structuredClone(next)
+          config.presetSync = next.presetSync
+          revision += 1
+          ctx.handlers.get('loader/volatile-update')()
+          return
+        }
+        const row = rows.find((item) => item.entry === entry)
+        if (!row) throw new Error('unknown target row')
+        const next = change(structuredClone(entry.options.config), structuredClone(row.inherited))
+        entry.options.config = structuredClone(next)
+      },
+    }
+    const baseGet = ctx.get.bind(ctx)
+    ctx.get = (name) => (name === 'profileContext'
+      ? { home, runtimeVersion: '0.4.1-alpha.1' }
+      : name === 'settings' ? settings : baseGet(name))
+    apply(ctx, config)
+    ctx.provide('configEditor', editor)
+    await new Promise((resolve) => setTimeout(resolve, 800))
+    assert.equal(writes.length, 1, '旧失败动作只尝试一次写回')
+    assert.equal(writes[0].expected, 5, '写回必须带动作创建时的宿主 revision')
+    assert.equal(ownEdits.length, 0, 'revision 冲突后不能降级去改本插件行')
+    assert.equal(config.presetSync, true, '用户重新开启的配置必须保持')
+    assert.equal(own.options.config.presetSync, true)
+    assert.ok(rows.every((row) => row.entry.options.config.plugins[0].config.auto === false), '新开启动作正常关闭受管预设')
+  })
+})
+
+await check('B1 回退绑定：settings.mutate 抛错后不降级为无条件 edit', async () => {
+  await withScratchHome(async () => {
+    const home = process.env.DSH_HOME
+    const file = join(home, 'cordis.patch.yml')
+    writeFileSync(file, 'plugins:\n  preset-standard:\n    config:\n      auto: true\n')
+    const makeRow = (rowId, presetId) => {
+      const inherited = {
+        id: presetId,
+        plugins: [{ id: 'compaction-basic', name: '@test/compaction-basic', config: { auto: true } }],
+      }
+      return { entry: { options: { id: rowId, config: structuredClone(inherited) } }, inherited, override: {} }
+    }
+    const rows = [makeRow('preset-standard', 'standard'), makeRow('preset-ptc', 'ptc')]
+    const own = { options: { id: 'dsh-ebbing-context', config: { presetSync: true } } }
+    const config = { ...DEFAULTS, presetSync: true }
+    let revision = 5
+    const ownEdits = []
+    const ctx = fakeCtx(blockSession(2, 100))
+    ctx.tools = { resolve() {}, register: () => () => {} }
+    const toggle = (value) => {
+      config.presetSync = value
+      own.options.config.presetSync = value
+      revision += 1
+      ctx.handlers.get('loader/volatile-update')()
+    }
+    const settings = {
+      describe: () => [{ ns: 'dsh-ebbing-context', revision }],
+      async mutate() {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        writeFileSync(file, '')
+        toggle(false)
+        toggle(true)
+        throw new Error('temporary settings failure')
+      },
+    }
+    const editor = {
+      configuration: () => rows,
+      entries: () => [own],
+      async edit(entry, change) {
+        if (entry === own) {
+          ownEdits.push(entry.options.id)
+          const next = change(structuredClone(own.options.config), {})
+          entry.options.config = structuredClone(next)
+          config.presetSync = next.presetSync
+          revision += 1
+          ctx.handlers.get('loader/volatile-update')()
+          return
+        }
+        const row = rows.find((item) => item.entry === entry)
+        if (!row) throw new Error('unknown target row')
+        const next = change(structuredClone(entry.options.config), structuredClone(row.inherited))
+        entry.options.config = structuredClone(next)
+      },
+    }
+    const baseGet = ctx.get.bind(ctx)
+    ctx.get = (name) => (name === 'profileContext'
+      ? { home, runtimeVersion: '0.4.1-alpha.1' }
+      : name === 'settings' ? settings : baseGet(name))
+    apply(ctx, config)
+    ctx.provide('configEditor', editor)
+    await new Promise((resolve) => setTimeout(resolve, 800))
+    assert.equal(ownEdits.length, 0, '写口抛错后不能绕过 revision 去 edit 本插件行')
+    assert.equal(config.presetSync, true)
+    assert.equal(own.options.config.presetSync, true)
+    assert.ok(rows.every((row) => row.entry.options.config.plugins[0].config.auto === false), '用户重新开启的新动作仍可成功')
+  })
+})
+
+await check('B1 兼容 edit：锁内发现作用域清理即抛中止信号，不进入宿主提交', async () => {
+  await withScratchHome(async () => {
+    const home = process.env.DSH_HOME
+    const file = join(home, 'cordis.patch.yml')
+    writeFileSync(file, 'plugins:\n  preset-standard:\n    config:\n      auto: true\n')
+    const originalFile = readFileSync(file, 'utf8')
+    const own = { options: { id: 'dsh-ebbing-context', config: { presetSync: true } } }
+    const config = { ...DEFAULTS, presetSync: true }
+    const edits = []
+    let commits = 0
+    const effects = []
+    const ctx = fakeCtx(blockSession(2, 100))
+    ctx.tools = { resolve() {}, register: () => () => {} }
+    const baseEffect = ctx.effect.bind(ctx)
+    ctx.effect = (fn, label) => {
+      const off = fn()
+      effects.push({ label, off })
+      return () => { if (typeof off === 'function') off() }
+    }
+    const editor = {
+      configuration: () => [{ entry: { options: { id: 'preset-standard', config: { auto: true } } }, inherited: { auto: true }, override: {} }],
+      entries: () => [own],
+      async edit(entry, change) {
+        if (entry !== own) {
+          edits.push('target:' + entry.options.id)
+          return
+        }
+        const scope = effects.find((item) => item.label === 'ebbing-context: preset sync')
+        assert.ok(scope && typeof scope.off === 'function', 'preset sync 作用域清理器必须存在')
+        scope.off()
+        const next = change(structuredClone(own.options.config), {})
+        // 宿主的 replaceConfig 在回调正常返回后仍会提交文件并 reconcile；只有抛错
+        // 才能中止事务。旧实现返回 current，虽然不写关，却仍会丢用户注释。
+        commits += 1
+        if (next && next.presetSync === false) {
+          own.options.config = structuredClone(next)
+          config.presetSync = false
+          edits.push('own:false')
+        }
+      },
+    }
+    const baseGet = ctx.get.bind(ctx)
+    ctx.get = (name) => (name === 'profileContext' ? { home, runtimeVersion: '0.4.1-alpha.1' } : baseGet(name))
+    apply(ctx, config)
+    ctx.provide('configEditor', editor)
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    assert.deepEqual(edits, [], '作用域清理后的旧回退不得写入本插件行')
+    assert.equal(commits, 0, '失效动作必须在锁内抛中止信号，不能正常返回让宿主提交文件')
+    assert.equal(readFileSync(file, 'utf8'), originalFile, '中止提交后原文件字节必须保持不变')
+    assert.equal(config.presetSync, true)
+    assert.equal(own.options.config.presetSync, true)
+  })
+})
+
+await check('B3 缺 configEditor 宽限期后诊断并尝试回退', async () => {
+  await withScratchHome(async () => {
+    const home = process.env.DSH_HOME
+    const rawConfig = { ...DEFAULTS, presetSync: false }
+    const writes = []
+    let revision = 1
+    const settings = {
+      describe: () => [{ ns: 'dsh-ebbing-context', revision }],
+      async mutate(ns, ops, expected) {
+        writes.push({ ns, ops: structuredClone(ops), expected })
+        if (expected !== revision) {
+          const error = new Error('settings revision conflict')
+          error.code = 'SETTINGS_CONFLICT'
+          error.name = 'SettingsConflictError'
+          throw error
+        }
+        rawConfig.presetSync = ops[0].value
+        revision += 1
+      },
+    }
+    const ctx = fakeCtx(blockSession(2, 100))
+    ctx.tools = { resolve() {}, register: () => () => {} }
+    const baseGet = ctx.get.bind(ctx)
+    ctx.get = (name) => (name === 'profileContext'
+      ? { home, runtimeVersion: '0.4.1-alpha.1' }
+      : name === 'settings' ? settings : baseGet(name))
+    apply(ctx, rawConfig)
+    rawConfig.presetSync = true
+    revision += 1
+    ctx.handlers.get('loader/volatile-update')()
+    await new Promise((resolve) => setTimeout(resolve, 5300))
+    assert.equal(writes.length, 1, '服务缺席到宽限期后应尝试回退')
+    assert.equal(writes[0].expected, 2, '回退携带热开启动作绑定的 revision')
+    assert.equal(rawConfig.presetSync, false, '有可用写口时必须如实写回')
+  })
 })
 
 // 2026-12-29 用户要求：最小可压占比硬门槛进入 pre-step 的“压得动”判据；
